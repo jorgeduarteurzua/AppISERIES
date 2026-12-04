@@ -377,3 +377,45 @@ QDSPSRC/             Fuentes DDS de ejemplo (32 pantallas reales)
 - Con `SFLEND(*SCRBAR)` un campo del subfile no puede empezar en la columna 1 (su byte de atributo cae sobre la barra, CPD8186) ni terminar sobre ella. Solo se avisa; los campos no se mueven solos.
 - El generador de programas mapea F1 a `MUESTRA-AYUDA`, F3 a la salida del programa y F12 a volver al formato anterior. Los formatos solo de escritura (PIE) se escriben junto con cada formato.
 - Nada de lo generado se ha compilado en el IBM i.
+
+## Opciones 2 y 5 de un subfile, detalle y mensajes
+
+- «Detalle de un archivo…» (Pantallas) agrega una ventana `DTnn` con los campos del archivo (REFFLD): la llave solo se muestra, los demás campos son de entrada y salida y se protegen con `DSPATR(PR)` cuando un indicador (el primero libre desde el 41) está encendido. Los textos largos se parten con CNTFLD.
+- «Completar subfile» agrega también el registro `MSG` (OVERLAY) con el campo `MENSAJE`, sobre el pie de teclas. Un campo del control debajo de la página del subfile da el error CPD7812, por eso va aparte.
+- El generador de programas conecta las opciones: 2 muestra el detalle y, con Intro, graba (`MODIFICAR-archivo-formato`); 5 lo muestra con los campos protegidos y Intro solo vuelve; 4 elimina. Una variable `MODO-WS` ("M" o "C") distingue los dos casos. La llave sale del campo oculto `HKnn` de la fila.
+- Si la pantalla no tiene el detalle, las opciones 2 y 5 quedan para completar y se avisa.
+- Nada de esto se ha compilado ni probado en el IBM i.
+
+## Archivos en un programa COBOL nuevo
+
+- En «Nuevo programa», con un tipo COBOL (CBL, CBLLE, SQLCBL, SQLCBLLE), se marcan los archivos (PF o LF) de la carpeta de Tablas. Si no hay ninguno abierto, el formulario los busca en la carpeta de los programas o en la que se elija.
+- Cada archivo usa un solo modo: **Nativo** (SELECT, FD, READ, WRITE, REWRITE, DELETE) o **SQL** (variables de trabajo y EXEC SQL). En SQLCBL y SQLCBLLE se pueden mezclar; en CBL y CBLLE todo es nativo. Por defecto, SQL. El SQL siempre se compila con COMMIT(*NONE).
+- Por cada archivo A el programa trae sus definiciones y los párrafos `LEER-A`, `AGREGAR-A`, `MODIFICAR-A`, `ELIMINAR-A`, `INICIAR-A` y `SIGUIENTE-A` (y `CERRAR-A` con SQL). Un lógico es de solo lectura; un físico sin llave solo agrega y recorre.
+- Los avisos del formulario cubren lo que puede fallar al compilar o ejecutar: un campo con palabra reservada de COBOL en E/S nativa, un archivo que no es UNIQUE leído con SQL, un archivo sin llave.
+- Pendiente (fases siguientes): insertar archivos en un programa ya existente y usar el mismo módulo en «Generar programa» desde una pantalla.
+- Nada de lo generado se ha compilado ni probado en el IBM i.
+
+## Relaciones entre archivos (base, sin interfaz todavía)
+
+- `src/core/relaciones` define una relación como una lista de pares «campo del origen = campo del destino» entre dos archivos de Tablas. Sirve para leer los datos de un archivo a partir de otro.
+- `clasificarRelacion` revisa los campos (que existan y sean comparables) y dice cómo se leería el destino: por la llave completa (1:1 si el destino es UNIQUE, si no 1:N), por el comienzo de la llave (llave parcial, 1:N) o sin ruta de acceso. En el último caso avisa que en E/S nativa hace falta un lógico y propone los que ya existen sobre el destino; con SQL no hace falta.
+- `detectarExistentes` lee del DDS de los archivos abiertos las uniones de un lógico (JFILE, JOIN y JFLD), cada lógico con su físico (PFILE) y los campos con REFFLD a otro archivo.
+- `sugerirRelaciones` propone relaciones cuando un archivo tiene, con el mismo nombre y tipo, la llave (o su comienzo) de otro.
+- Las relaciones que el usuario guarde van en un catálogo único para toda la aplicación (`relaciones.json` en los datos del usuario), con cuántas veces se usó cada una. Lo que se lee del disco se limpia antes de usarlo.
+- Los programas COBOL que ya existen también enseñan (`programas.ts`): de cada uno se leen los archivos que usa (E/S nativa, copias de registro y SQL), sus pantallas y las uniones con alias del SQL (`FROM A x, B y WHERE x.CAMPO = y.CAMPO`, también las que se arman con STRING). Esas uniones se ofrecen como relaciones ya hechas, con la dirección que mejor se lee por la llave, y los archivos que se usan juntos en varios programas pasan primero en las sugerencias. Solo se lee texto.
+- Con los fuentes reales (QDDSSRC y QCBLSRC) hay pruebas que se saltan solas si esas carpetas no están.
+- **Diagrama de relaciones**: en «Nuevo programa», con dos o más archivos marcados, el botón «Relacionar archivos…» abre el diagrama. Cada archivo es una caja (se mueve arrastrando su encabezado) con su llave y los campos que se relacionan; «ver todos» muestra el resto. Hay una sola línea por pareja de archivos, con la mejor relación que se conoce: la que usted está armando, la guardada, la que usan los programas de la carpeta abierta en Programas, la del DDS o una sugerida por los nombres. Las demás quedan en «Otras relaciones» y se pueden usar.
+- Se pueden unir más campos haciendo clic en uno y después en el de otro archivo, o desde el panel; agregar filtros (`campo operador valor`, por ejemplo `TIPO = 'P'`); invertir la dirección; y guardar la relación en el catálogo de la aplicación. El panel dice cómo se leería el archivo (por la llave completa, por el comienzo de la llave o sin ruta de acceso) y avisa lo que no cuadra (tipos distintos, un valor que no es número en un campo numérico).
+- **Lectura relacionada en el programa nuevo**: bajo la lista de archivos, «Lectura relacionada» muestra las relaciones guardadas cuyos dos archivos están marcados, cada una con su casilla (todas marcadas al comienzo). Para cada una se generan párrafos que, con el registro del archivo de origen A ya cargado, leen el de destino B:
+  - `LEE-B-DE-A` cuando se usa la llave completa de B y B es UNIQUE (1:1): carga la llave con `MOVE`, y lee con `READ … KEY IS EXTERNALLY-DESCRIBED-KEY` (nativo) o `SELECT … INTO` (SQL). Deja `HAY-B` en «S» o «N».
+  - `INI-B-DE-A` y `SIG-B-DE-A` (más `CER-B-DE-A` con SQL) cuando puede haber varios (1:N). En nativo, `INI` se posiciona con `START` por la llave completa o por su comienzo, y `SIG` lee mientras la parte compartida de la llave no cambie; los pares fuera de esa parte y los filtros del destino saltan el registro (hace falta `COINCIDE-WS`, que se declara solo). Si no hay ruta de acceso, recorre todo el archivo y filtra, con aviso. En SQL, `INI` abre un cursor `CR01`, `CR02`… con los pares y los filtros en el `WHERE`.
+  - Los filtros del origen protegen todo el párrafo. Cada archivo usa su propio modo, y se pueden mezclar nativo y SQL: el valor de A se pasa a B con `MOVE`. Dos relaciones entre los mismos archivos llevan el sufijo `-2`. Los valores de los filtros no pueden pasar de 30 caracteres.
+  - Los nombres de párrafo no pasan de 30 caracteres ni la columna 72. Al crear el programa, cada relación usada suma un uso en el catálogo.
+  - Mientras se recorre B, el registro de A tiene que seguir cargado. En nativo, `START` supone llaves ascendentes: con una llave `DESCEND` hay un aviso.
+  - Nada de esto se ha compilado ni probado en el IBM i; la lectura nativa 1:N con llave parcial en particular necesita una prueba real.
+
+## Programas exportados como .TXT
+
+- En Programas se abren también los .TXT que salen de exportar un archivo fuente del IBM i (por ejemplo GXCPSMI_QCBLSRC_120216_142832_ASQRY03.TXT): no hace falta cambiarles la extensión. El nombre dice de qué archivo fuente salió (QCBLSRC es COBOL, QCLSRC es CL, QRPGLESRC es RPG) y, si no lo dice, sirve el nombre de la carpeta que se abre.
+- El tipo exacto se ve en el texto: un COBOL con EXEC SQL en el código (no en un comentario) es SQLCBL y el resto, CBL. Si el programa es ILE o es otro tipo, se cambia en la lista Tipo. Hasta 300 .TXT se revisan al abrir la carpeta; con más, el tipo se afina al abrir cada programa.
+- Guardar escribe sobre el mismo .TXT (con su copia .bak).

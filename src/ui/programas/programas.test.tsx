@@ -105,10 +105,54 @@ describe('sección Programas', () => {
     await waitFor(() => expect(useProgramas.getState().modificado).toBe(false));
   });
 
+  describe('panel de formato y compilación', () => {
+    const abrirPanel = () => fireEvent.click(screen.getByRole('button', { name: 'Mostrar el panel de formato y compilación' }));
+    const largo = `           MOVE A TO B.${' '.repeat(49)}XXXX`;
+
+    it('en una ventana angosta parte cerrado para no tapar el fuente, y se abre y se cierra con el botón', async () => {
+      await abrirCarpetaYPrograma();
+      expect(window.innerWidth).toBeLessThan(1280);
+      expect(screen.queryByRole('region', { name: 'Problemas del programa' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Mostrar el panel de formato y compilación' }).getAttribute('aria-expanded')).toBe('false');
+      abrirPanel();
+      expect(screen.getByRole('region', { name: 'Problemas del programa' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Ocultar el panel de formato y compilación' }));
+      expect(screen.queryByRole('region', { name: 'Problemas del programa' })).toBeNull();
+    });
+
+    it('cerrado, el botón cuenta los problemas de formato', async () => {
+      await abrirCarpetaYPrograma();
+      fireEvent.change(fuente(), { target: { value: largo } });
+      const boton = screen.getByRole('button', { name: 'Mostrar el panel de formato y compilación' });
+      expect(boton.textContent).toMatch(/\d+/);
+      expect(boton.getAttribute('title')).toMatch(/\d+ problemas?/);
+    });
+
+    it('en una ventana ancha parte abierto', async () => {
+      const ancho = window.innerWidth;
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+      try {
+        await abrirCarpetaYPrograma();
+        expect(screen.getByRole('region', { name: 'Problemas del programa' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Ocultar el panel de formato y compilación' })).toBeTruthy();
+      } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: ancho });
+      }
+    });
+
+    it('se abre solo cuando llega el listado del compilador', async () => {
+      await abrirCarpetaYPrograma('PGMERR');
+      expect(screen.queryByRole('region', { name: 'Problemas del programa' })).toBeNull();
+      act(() => useProgramas.getState().registrarCompilacion(LISTADO_CL));
+      expect(screen.getByRole('region', { name: 'Problemas del programa' })).toBeTruthy();
+    });
+  });
+
   it('el panel de formato avisa del texto después de la columna 72', async () => {
     await abrirCarpetaYPrograma();
+    fireEvent.click(screen.getByRole('button', { name: 'Mostrar el panel de formato y compilación' }));
     fireEvent.change(fuente(), { target: { value: `           MOVE A TO B.${' '.repeat(49)}XXXX` } });
-    const panel = screen.getByRole('region', { name: 'Problemas del programa' });
+    const panel  = screen.getByRole('region', { name: 'Problemas del programa' });
     expect(await within(panel).findByText(/después de la columna 72/)).toBeTruthy();
   });
 
@@ -150,6 +194,201 @@ describe('sección Programas', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
     await waitFor(() => expect(api.guardarFuente).toHaveBeenCalled());
     expect((api.guardarFuente as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBe('NUEVO.clp');
+  });
+
+  describe('carpeta de programas exportados como .TXT', () => {
+    const SIN_SQL = '       IDENTIFICATION DIVISION.\n       PROGRAM-ID.  ACTCTL.\n       PROCEDURE DIVISION.\n           GOBACK.\n';
+    const CON_SQL = '       IDENTIFICATION DIVISION.\n       PROGRAM-ID.  ASQRY03.\n       PROCEDURE DIVISION.\n           EXEC SQL COMMIT END-EXEC.\n           GOBACK.\n';
+    const preparar = () => {
+      (api.abrirCarpeta as ReturnType<typeof vi.fn>).mockResolvedValue('C:/fuentes/QCBLSRC');
+      (api.listarCarpeta as ReturnType<typeof vi.fn>).mockResolvedValue([
+        { nombre: 'GXCPSMI_QCBLSRC_120216_142621_ACTCTL.TXT', ruta: 'C:/fuentes/QCBLSRC/GXCPSMI_QCBLSRC_120216_142621_ACTCTL.TXT' },
+        { nombre: 'GXCPSMI_QCBLSRC_120216_142622_ASQRY03.TXT', ruta: 'C:/fuentes/QCBLSRC/GXCPSMI_QCBLSRC_120216_142622_ASQRY03.TXT' },
+        { nombre: 'GXCPSMI_QCLSRC_120216_142700_CARLIB.TXT', ruta: 'C:/fuentes/QCBLSRC/GXCPSMI_QCLSRC_120216_142700_CARLIB.TXT' },
+        { nombre: 'LEEME.TXT', ruta: 'C:/fuentes/QCBLSRC/LEEME.TXT' },
+        { nombre: 'GXCPSMI_QDDSSRC_120216_142741_ARCFTP.TXT', ruta: 'C:/fuentes/QCBLSRC/GXCPSMI_QDDSSRC_120216_142741_ARCFTP.TXT' },
+      ]);
+      (api.leerFuente as ReturnType<typeof vi.fn>).mockImplementation(async (ruta: string) =>
+        ruta.includes('ASQRY03') ? CON_SQL : ruta.includes('CARLIB') ? '             PGM\n             ENDPGM\n' : SIN_SQL,
+      );
+    };
+
+    it('abre los .TXT de QCBLSRC como programas: COBOL con SQL si lleva EXEC SQL, sin SQL si no', async () => {
+      preparar();
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Abrir carpeta…' }));
+      expect(await screen.findByText('ACTCTL')).toBeTruthy();
+      const lista = screen.getByText('ACTCTL').closest('ul')!;
+      const fila = (m: string) => within(lista).getByText(m).closest('li')!;
+      expect(within(fila('ACTCTL')).getByText('CBL')).toBeTruthy();
+      expect(within(fila('ASQRY03')).getByText('SQLCBL')).toBeTruthy();
+      expect(within(fila('CARLIB')).getByText('CLP')).toBeTruthy();
+      // Un .TXT sin prefijo en una carpeta QCBLSRC se toma como COBOL; uno que dice ser de QDDSSRC (un archivo), no.
+      expect(within(fila('LEEME')).getByText('CBL')).toBeTruthy();
+      expect(screen.queryByText('ARCFTP')).toBeNull();
+      expect(useProgramas.getState().error).toBeNull();
+      expect(useProgramas.getState().archivos).toHaveLength(4);
+    });
+
+    it('al abrir uno queda con su tipo y el texto, y Guardar lo escribe en el mismo archivo .TXT', async () => {
+      preparar();
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Abrir carpeta…' }));
+      fireEvent.click(await screen.findByText('ASQRY03'));
+      await screen.findByLabelText('Fuente del programa');
+      expect(useProgramas.getState().info?.tipo).toBe('SQLCBL');
+      expect(useProgramas.getState().miembro).toBe('ASQRY03');
+      expect(fuente().value).toContain('EXEC SQL');
+      fireEvent.change(fuente(), { target: { value: `${fuente().value}      * nota\n` } });
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+      await waitFor(() => expect(api.escribirFuente).toHaveBeenCalled());
+      expect((api.escribirFuente as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe('C:/fuentes/QCBLSRC/GXCPSMI_QCBLSRC_120216_142622_ASQRY03.TXT');
+    });
+
+    it('una carpeta con muchos .TXT no se lee entera al abrirla: el tipo se afina al abrir cada programa', async () => {
+      const muchos = Array.from({ length: 301 }, (_, i) => ({ nombre: `GXCPSMI_QCBLSRC_1_2_P${i}.TXT`, ruta: `C:/fuentes/QCBLSRC/GXCPSMI_QCBLSRC_1_2_P${i}.TXT` }));
+      (api.abrirCarpeta as ReturnType<typeof vi.fn>).mockResolvedValue('C:/fuentes/QCBLSRC');
+      (api.listarCarpeta as ReturnType<typeof vi.fn>).mockResolvedValue(muchos);
+      (api.leerFuente as ReturnType<typeof vi.fn>).mockResolvedValue(CON_SQL);
+      await useProgramas.getState().abrirCarpeta();
+      expect(useProgramas.getState().archivos).toHaveLength(301);
+      expect(api.leerFuente).not.toHaveBeenCalled();
+      expect(useProgramas.getState().archivos[0].info.tipo).toBe('CBL');
+      await useProgramas.getState().cargarArchivo(useProgramas.getState().archivos[0]);
+      expect(useProgramas.getState().info?.tipo).toBe('SQLCBL');
+    });
+  });
+  describe('programa nuevo con archivos', () => {
+    const PF_TEXTO = [
+      '     A                                      UNIQUE',
+      '     A          R RTABLA1',
+      "     A            RUT           10S 0       TEXT('Rut')",
+      "     A            NOMBRES       30A         TEXT('Nombres')",
+      '     A          K RUT',
+    ].join('\n') + '\n';
+    const MOV_TEXTO = ['     A          R RMOV', '     A            CUENTA         8S 0', '     A            MONTO          9P 2', '     A          K CUENTA'].join('\n') + '\n';
+
+    const abrirFormulario = () => {
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Nuevo programa…' }));
+      return screen.getByRole('dialog', { name: 'Nuevo programa' });
+    };
+    const cargarCatalogo = async () => {
+      const { parsearTabla } = await import('@core/tablas/parserTabla');
+      useTablas.setState({ catalogo: { TABLA1: parsearTabla(PF_TEXTO, 'TABLA1.pf'), MOVIM: parsearTabla(MOV_TEXTO, 'MOVIM.pf') } });
+    };
+
+    it('marca archivos, elige el modo de cada uno y crea el programa con sus definiciones y párrafos', async () => {
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'clientep' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      expect((within(dialogo).getByLabelText('Modo de TABLA1') as HTMLSelectElement).value).toBe('sql');
+      fireEvent.change(within(dialogo).getByLabelText('Modo de MOVIM'), { target: { value: 'nativo' } });
+      // Sin avisos: TABLA1 es UNIQUE y MOVIM va en nativo.
+      expect(within(dialogo).queryByLabelText('Avisos del programa')).toBeNull();
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(screen.queryByRole('dialog', { name: 'Nuevo programa' })).toBeNull();
+      const texto = fuente().value;
+      expect(texto).toContain('PROGRAM-ID.  CLIENTEP.');
+      expect(texto).toContain('01 TABLA1-WS.');
+      expect(texto).toContain('INSERT INTO TABLA1');
+      expect(texto).toContain('SELECT MOVIM');
+      expect(texto).toContain('LEER-MOVIM.');
+      expect(texto).toContain('INCLUDE SQLCA');
+      expect(useProgramas.getState()).toMatchObject({ miembro: 'CLIENTEP', modificado: true });
+      expect(useProgramas.getState().info?.tipo).toBe('SQLCBL');
+    });
+
+    it('con dos o más archivos marcados ofrece relacionarlos: abre el diagrama sin enviar el formulario', async () => {
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'relprog' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      expect(within(dialogo).queryByRole('button', { name: 'Relacionar archivos…' })).toBeNull();
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Relacionar archivos…' }));
+      const diagrama = screen.getByRole('dialog', { name: 'Relaciones entre archivos' });
+      expect(within(diagrama).getByRole('button', { name: 'Campo CUENTA de MOVIM' })).toBeTruthy();
+      expect(within(diagrama).getByRole('button', { name: 'Campo RUT de TABLA1' })).toBeTruthy();
+      // Un Intro en un campo del diagrama no crea el programa: el formulario sigue abierto.
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Relaciones entre archivos' })).toBeNull();
+      expect(screen.getByRole('dialog', { name: 'Nuevo programa' })).toBeTruthy();
+      expect(useProgramas.getState().texto).toBeNull();
+    });
+
+    it('las relaciones guardadas entre los archivos marcados se generan, se pueden quitar y cuentan un uso', async () => {
+      const { crearRelacion } = await import('@core/relaciones/modelo');
+      const { useRelaciones } = await import('../estado/storeRelaciones');
+      const rel = crearRelacion('TABLA1', 'MOVIM', [{ origen: 'RUT', destino: 'CUENTA' }], 'usuario');
+      useRelaciones.setState({ guardadas: { version: 1, relaciones: [{ ...rel, usos: 0, creada: '2026-01-01T00:00:00.000Z', ultimoUso: null }] }, cargadas: true });
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'relprog' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      expect(within(dialogo).queryByLabelText('Lectura relacionada')).toBeNull();
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      const casilla = within(dialogo).getByLabelText('Generar lectura de TABLA1 a MOVIM (RUT=CUENTA)') as HTMLInputElement;
+      expect(casilla.checked).toBe(true);
+      fireEvent.click(casilla);
+      expect(casilla.checked).toBe(false);
+      fireEvent.click(casilla);
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(fuente().value).toContain('INI-MOVIM-DE-TABLA1.');
+      expect(fuente().value).toContain('SIG-MOVIM-DE-TABLA1.');
+      await waitFor(() => expect(useRelaciones.getState().guardadas.relaciones[0].usos).toBe(1));
+      useRelaciones.setState(useRelaciones.getInitialState(), true);
+    });
+
+    it('sin relaciones guardadas explica cómo hacerlas y no genera lectura relacionada', async () => {
+      const { useRelaciones } = await import('../estado/storeRelaciones');
+      useRelaciones.setState(useRelaciones.getInitialState(), true);
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'sinrel' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      expect(within(dialogo).getByText(/Guarde las relaciones en el diagrama/)).toBeTruthy();
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(fuente().value).not.toContain('-DE-');
+    });
+
+    it('en un tipo sin SQL todos los archivos son nativos y el modo no se puede cambiar', async () => {
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getAllByRole('combobox')[0], { target: { value: 'CBL' } });
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'solonat' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      const modo = within(dialogo).getByLabelText('Modo de TABLA1') as HTMLSelectElement;
+      expect(modo.value).toBe('nativo');
+      expect(modo.disabled).toBe(true);
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(fuente().value).toContain('SELECT TABLA1');
+      expect(fuente().value).not.toContain('EXEC SQL');
+      expect(useProgramas.getState().info?.tipo).toBe('CBL');
+    });
+
+    it('un programa de CL no ofrece archivos', () => {
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('combobox'), { target: { value: 'CLP' } });
+      expect(within(dialogo).queryByLabelText('Archivos del programa')).toBeNull();
+    });
+
+    it('sin archivos abiertos los busca en la carpeta de los programas', async () => {
+      (api.listarCarpeta as ReturnType<typeof vi.fn>).mockResolvedValue([{ nombre: 'TABLA1.pf', ruta: 'C:/fuentes/TABLA1.pf' }]);
+      (api.leerFuente as ReturnType<typeof vi.fn>).mockResolvedValue(PF_TEXTO);
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Abrir carpeta…' }));
+      await waitFor(() => expect(useProgramas.getState().carpeta).toBe('C:/fuentes'));
+      fireEvent.click(screen.getByRole('button', { name: 'Nuevo programa…' }));
+      const dialogo = screen.getByRole('dialog', { name: 'Nuevo programa' });
+      expect(within(dialogo).getByText(/No hay archivos abiertos/)).toBeTruthy();
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Buscar en la carpeta de programas' }));
+      expect(await within(dialogo).findByLabelText('Incluir TABLA1')).toBeTruthy();
+      expect(within(dialogo).getByText('1 archivos encontrados.')).toBeTruthy();
+    });
   });
 
   it('el programa del CRUD se edita, se envía editado y se recuerda', async () => {

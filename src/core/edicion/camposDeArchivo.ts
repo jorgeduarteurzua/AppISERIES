@@ -11,6 +11,7 @@ import { camposDe, llavesDe, nombreArchivoTabla, parametroDe, tipoDeTabla } from
 import type { CampoTabla, Tabla } from '../tablas/modelo';
 import { encabezadosDe, textoDe } from '../tablas/operacionesTabla';
 import { dimensionElemento, marcoDe } from '../render/geometria';
+import { agregarRegistro, nombreLibre } from './operaciones';
 import { ultimaColumnaConBarra } from './validacion';
 
 export type ResolverArchivo = (nombre: string) => Tabla | null;
@@ -231,4 +232,178 @@ export function archivoDeReferencia(c: Campo): { campo: string; archivo: string 
   const [campo, archivo] = p.trim().split(/\s+/);
   if (!campo || !archivo || archivo === '*SRC') return null;
   return { campo: campo.replace(/^.*\//, '').toUpperCase(), archivo: archivo.replace(/^.*\//, '').toUpperCase() };
+}
+
+// ---------------------------------------------------------------------------
+// Detalle de un archivo (para las opciones 2=Modificar y 5=Consultar de un subfile)
+// ---------------------------------------------------------------------------
+
+export interface OpcionesDetalle {
+  /** Nombre del archivo (miembro), sin biblioteca. */
+  archivo: string;
+  tabla: Tabla;
+  resolver?: ResolverArchivo;
+  /** Nombre del formato; por defecto el primero libre de la forma DT01. */
+  nombre?: string;
+  etiqueta?: Exclude<EtiquetaCampo, 'ninguna'>;
+}
+
+/** Fila de los campos de texto largos: el mayor divisor exacto del largo que quepa (y no sea menor que 20), o el ancho. */
+function segmentoCntfld(largo: number, disponible: number): number {
+  for (let d = Math.min(disponible, largo - 1); d >= 20; d--) if (largo % d === 0) return d;
+  return disponible;
+}
+
+/** Primer indicador desde el 41 que ningún formato de la pantalla usa. */
+function indicadorLibre(p: PantallaDSPF): number {
+  const usados = new Set<number>();
+  const ver = (l: Array<{ numero: number }>) => l.forEach((i) => usados.add(i.numero));
+  for (const r of p.registros) {
+    ver(r.indicadores);
+    r.keywords.forEach((k) => ver(k.indicadores));
+    for (const e of r.elementos) {
+      ver(e.indicadores);
+      if (e.tipo === 'campo') e.keywords.forEach((k) => ver(k.indicadores));
+    }
+  }
+  let n = 41;
+  while (usados.has(n) && n < 99) n++;
+  return n;
+}
+
+/**
+ * Agrega un formato de detalle de un archivo, como el del CRUD: una ventana con una línea por campo
+ * (con REFFLD), la llave solo para mostrar, los demás campos de entrada y salida, protegidos con
+ * DSPATR(PR) cuando un indicador está encendido (la opción 5=Consultar), y una línea de mensajes.
+ * Lo que no cabe se avisa: los textos largos se parten con CNTFLD y lo demás se deja fuera.
+ */
+export function agregarDetalleDeArchivo(
+  p: PantallaDSPF,
+  op: OpcionesDetalle,
+): { pantalla: PantallaDSPF; registroId: string; agregados: string[]; avisos: string[]; indicadorProteccion: number } {
+  const archivo = nombreArchivoTabla(op.archivo);
+  const campos = camposDelArchivo(op.tabla, op.resolver);
+  if (campos.length === 0) throw new Error(`${archivo} no tiene campos.`);
+  const avisos: string[] = [];
+  if (!campos.some((c) => c.llave)) avisos.push(`${archivo} no tiene llave: las opciones 2 y 5 necesitan una para encontrar el registro.`);
+  const nombre = (op.nombre ?? nombreLibre(p.registros.map((r) => r.nombre), 'DT')).toUpperCase();
+  const modo = op.etiqueta ?? 'texto';
+
+  const etiquetas = campos.map((c) => `${textoEtiqueta(c, modo)} :`.slice(0, 20));
+  const anchoEtiqueta = Math.max(...etiquetas.map((e) => e.length));
+  const columnaCampo = 2 + anchoEtiqueta + 1;
+  const anchoMaximo = p.tamano.columnas - 6;
+  const disponible = anchoMaximo - columnaCampo - 1;
+  const filasMax = Math.max(4, p.tamano.filas - 8);
+
+  interface Plan {
+    campo: CampoDeArchivo;
+    etiqueta: string;
+    largo: number;
+    tipo: TipoCampo;
+    fecha: boolean;
+    cntfld: number | null;
+    filas: number;
+  }
+  const plan: Array<Plan | null> = campos.map((c, i) => {
+    const tipo = tipoPantalla(c.tipo);
+    const fecha = tipo === 'L' || tipo === 'T' || tipo === 'Z';
+    const largo = fecha ? (tipo === 'L' ? 10 : tipo === 'T' ? 8 : 26) : c.longitud;
+    if (largo <= disponible) return { campo: c, etiqueta: etiquetas[i], largo, tipo, fecha, cntfld: null, filas: 1 };
+    if (tipo === 'A' && !c.llave) {
+      const seg = segmentoCntfld(largo, disponible);
+      return { campo: c, etiqueta: etiquetas[i], largo, tipo, fecha, cntfld: seg, filas: Math.ceil(largo / seg) };
+    }
+    avisos.push(`${c.nombre} (${largo}) no cabe en la ventana: no se agregó.`);
+    return null;
+  });
+  // Las llaves entran siempre; los demás campos, en el orden del archivo, mientras haya filas.
+  let usadas = 0;
+  const incluidos = new Set<string>();
+  for (const x of plan) if (x?.campo.llave) { incluidos.add(x.campo.nombre); usadas += x.filas; }
+  for (const x of plan) {
+    if (!x || x.campo.llave) continue;
+    if (usadas + x.filas <= filasMax) {
+      incluidos.add(x.campo.nombre);
+      usadas += x.filas;
+    } else {
+      avisos.push(`${x.campo.nombre} no cabe: la ventana llega a ${filasMax} filas de campos.`);
+    }
+  }
+  const elegidos = plan.filter((x): x is Plan => x !== null && incluidos.has(x.campo.nombre));
+  if (elegidos.length === 0) throw new Error('Ningún campo cabe en la ventana.');
+
+  const filasCampos = elegidos.reduce((a, x) => a + x.filas, 0);
+  const largoMax = Math.max(...elegidos.map((x) => (x.cntfld ?? x.largo)));
+  const titulo = `Detalle de ${archivo}`;
+  // Teclas de la ventana: con la opción 2 (campos sin proteger) Intro graba; con la 5 solo vuelve.
+  // Más cortos que 33 caracteres: así el texto cabe en la línea del DDS sin continuarlo.
+  const teclasModificar = 'Intro=Grabar F12=Volver F3=Salir';
+  const teclasConsultar = 'Intro/F12=Volver F3=Salir';
+  const ancho = Math.min(anchoMaximo, Math.max(columnaCampo + largoMax + 1, titulo.length + 4, teclasModificar.length + 4));
+  // Debajo de los campos: MENSAJE y las teclas. La última línea de una ventana es la de mensajes del sistema.
+  const filaMensaje = 2 + filasCampos + (filasCampos < filasMax ? 1 : 0);
+  const filaTeclas = filaMensaje + 1;
+  const alto = filaTeclas + 1;
+  const fila = Math.max(2, Math.floor((p.tamano.filas - alto - 2) / 2));
+  const columna = Math.max(2, Math.floor((p.tamano.columnas - ancho - 4) / 2));
+  const { pantalla: base, registroId } = agregarRegistro(p, { tipo: 'normal', nombre, ventana: { fila, columna, alto, ancho }, tituloArriba: titulo });
+  const reg = base.registros.find((r) => r.id === registroId)!;
+  const indicador = indicadorLibre(p);
+  const agregados: string[] = [];
+
+  let f = 2;
+  for (const x of elegidos) {
+    reg.elementos.push({ tipo: 'constante', id: nuevoId('cte'), fila: f, columna: 2, texto: x.etiqueta, keywords: [], indicadores: [] });
+    const llave = x.campo.llave;
+    reg.elementos.push({
+      tipo: 'campo',
+      id: nuevoId('campo'),
+      nombre: x.campo.nombre,
+      longitud: x.largo,
+      decimales: x.tipo === 'S' ? x.campo.decimales : 0,
+      tipoDato: x.tipo,
+      uso: llave ? 'salida' : 'ambos',
+      fila: f,
+      columna: columnaCampo,
+      keywords: [
+        kw('REFFLD', `${x.campo.nombre} ${archivo}`),
+        ...(llave ? [kw('DSPATR', 'HI')] : [kw('DSPATR', 'UL'), { nombre: 'DSPATR', parametros: 'PR', indicadores: [{ numero: indicador, negado: false }] }]),
+        ...(x.cntfld ? [kw('CNTFLD', String(x.cntfld).padStart(3, '0'))] : []),
+      ],
+      indicadores: [],
+      referencia: true,
+      heredada: x.fecha,
+    });
+    agregados.push(`${x.campo.nombre}${llave ? ' (llave, solo se muestra)' : ''}`);
+    f += x.filas;
+  }
+  const mensaje: Campo = {
+    tipo: 'campo',
+    id: nuevoId('campo'),
+    nombre: 'MENSAJE',
+    longitud: Math.max(10, ancho - 2),
+    decimales: 0,
+    tipoDato: 'A',
+    uso: 'salida',
+    fila: filaMensaje,
+    columna: 2,
+    keywords: [kw('DSPATR', 'HI')],
+    indicadores: [],
+    referencia: false,
+  };
+  reg.elementos.push(mensaje);
+  agregados.push('MENSAJE');
+  for (const [texto, negado] of [[teclasModificar, true], [teclasConsultar, false]] as const) {
+    reg.elementos.push({
+      tipo: 'constante',
+      id: nuevoId('cte'),
+      fila: filaTeclas,
+      columna: 2,
+      texto,
+      keywords: [kw('COLOR', 'BLU')],
+      indicadores: [{ numero: indicador, negado }],
+    });
+  }
+  return { pantalla: base, registroId, agregados, avisos, indicadorProteccion: indicador };
 }

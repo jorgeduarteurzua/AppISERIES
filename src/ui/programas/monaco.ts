@@ -32,34 +32,40 @@ for (const [lenguaje, definicion] of [
   }
 }
 
-// Tema que acompaña al de la aplicación (IBM i oscuro).
-monaco.editor.defineTheme('ibmi-oscuro', {
+// Tema de pantalla 5250: fondo negro y letras verdes. Los colores de la terminal (blanco, turquesa,
+// amarillo, rosa) solo resaltan lo que hace falta distinguir.
+monaco.editor.defineTheme('ibmi-5250', {
   base: 'vs-dark',
   inherit: true,
   rules: [
-    { token: 'comment', foreground: '8da2c4', fontStyle: 'italic' },
-    { token: 'comment.doc', foreground: '5a6f94', fontStyle: '' },
-    { token: 'keyword', foreground: '78a9ff' },
-    { token: 'keyword.sql', foreground: '3ddbd9' },
-    { token: 'string', foreground: '42be65' },
-    { token: 'number', foreground: 'f1c21b' },
-    { token: 'type', foreground: 'ff7eb6' },
-    { token: 'variable', foreground: 'f1c21b' },
-    { token: 'constant', foreground: '3ddbd9' },
-    { token: 'attribute', foreground: 'be95ff' },
-    { token: 'identifier', foreground: 'f2f4f8' },
+    { token: '', foreground: '33ff33' },
+    { token: 'identifier', foreground: '33ff33' },
+    { token: 'comment', foreground: '1f9a1f', fontStyle: 'italic' },
+    { token: 'comment.doc', foreground: '168016', fontStyle: '' },
+    { token: 'keyword', foreground: 'b8ffb8', fontStyle: 'bold' },
+    { token: 'keyword.sql', foreground: '55ffff', fontStyle: 'bold' },
+    { token: 'string', foreground: '55ffff' },
+    { token: 'number', foreground: 'ffff55' },
+    { token: 'type', foreground: 'ff77ff' },
+    { token: 'variable', foreground: 'ffff55' },
+    { token: 'constant', foreground: '55ffff' },
+    { token: 'attribute', foreground: 'ff77ff' },
+    { token: 'delimiter', foreground: '33ff33' },
+    { token: 'operator', foreground: '33ff33' },
   ],
   colors: {
-    'editor.background': '#08101f',
-    'editorGutter.background': '#08101f',
-    'editor.foreground': '#f2f4f8',
-    'editorLineNumber.foreground': '#5a6f94',
-    'editorLineNumber.activeForeground': '#3ddbd9',
-    'editorRuler.foreground': '#2a4170',
-    'editor.lineHighlightBackground': '#111e36',
-    'editor.selectionBackground': '#1b3f80',
-    'editorCursor.foreground': '#3ddbd9',
+    'editor.background': '#000000',
+    'editorGutter.background': '#000000',
+    'editor.foreground': '#33ff33',
+    'editorLineNumber.foreground': '#1f9a1f',
+    'editorLineNumber.activeForeground': '#b8ffb8',
+    'editorRuler.foreground': '#0f4a0f',
+    'editor.lineHighlightBackground': '#071a07',
+    'editor.selectionBackground': '#0e5a0e',
+    'editor.inactiveSelectionBackground': '#093a09',
+    'editorCursor.foreground': '#33ff33',
+    'editorWhitespace.foreground': '#0f4a0f',
+    'editorIndentGuide.background1': '#0f4a0f',
   },
 });
-
 export { monaco };

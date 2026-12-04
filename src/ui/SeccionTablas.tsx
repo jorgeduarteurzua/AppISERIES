@@ -11,6 +11,7 @@ import { VistaDdsTabla, VistaSqlTabla } from './tablas/VistasTabla';
 import { BotonesGuardar } from './componentes/BotonesGuardar';
 import { guardarTabla } from './estado/guardado';
 import { BotonAs400 } from './as400/BotonAs400';
+import { AccionesFuentes } from './componentes/AccionesFuentes';
 import { DialogoCrud } from './tablas/DialogoCrud';
 import { PanelIndices } from './tablas/PanelIndices';
 import { fuentesDeTabla } from './estado/fuentesEnvio';
@@ -121,21 +122,20 @@ export function SeccionTablas() {
     <div className="app">
       <header className="app-barra">
         <span className="app-titulo">Tablas (PF / LF)</span>
-        <button onClick={abrirCarpeta}>Abrir carpeta…</button>
-        <button onClick={() => setNuevaAbierta(true)}>Nueva tabla…</button>
-        <span className="barra-separador" aria-hidden="true" />
         <BotonesGuardar
           hayObjeto={tabla !== null}
           modificado={modificado}
           tieneRuta={rutaActual !== null}
           alGuardar={(como) => void guardarTabla(como)}
         />
+        <span className="barra-separador" aria-hidden="true" />
         <BotonAs400
           hayObjeto={tabla !== null}
           obtenerFuentes={fuentesDeTabla}
           etiquetaEnviar="Enviar archivo…"
           archivoTraer="QDDSSRC"
         />
+        <span className="barra-separador" aria-hidden="true" />
         <button
           type="button"
           className="boton-secundario"
@@ -207,6 +207,12 @@ export function SeccionTablas() {
             <h3>
               {carpeta ? 'Archivos en carpeta' : 'Archivos'} ({archivos.length})
             </h3>
+            <AccionesFuentes
+              acciones={[
+                { texto: 'Abrir…', nombre: 'Abrir carpeta…', titulo: 'Abrir una carpeta con archivos PF y LF (por ejemplo QDDSSRC)', alPulsar: () => void abrirCarpeta() },
+                { texto: 'Nueva…', nombre: 'Nueva tabla…', titulo: 'Crear una tabla nueva', alPulsar: () => setNuevaAbierta(true) },
+              ]}
+            />
             {archivos.length === 0 ? (
               <p className="tenue">Abre la carpeta QDDSSRC o crea una tabla nueva.</p>
             ) : (

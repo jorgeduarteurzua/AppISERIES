@@ -5,14 +5,15 @@
 import { create } from 'zustand';
 import { leerListado } from '@core/as400/listado';
 import type { MensajeListado } from '@core/as400/listado';
-import { EXTENSIONES_PROGRAMA, infoDeArchivo, infoDeTipo, miembroDeArchivo } from '@core/fuentes/lenguaje';
+import { afinarTipoPorTexto, infoDeArchivo, infoDeTipo, miembroDeArchivo, tipoSeDeduceDelTexto } from '@core/fuentes/lenguaje';
 import type { InfoTipoPrograma } from '@core/fuentes/lenguaje';
 import { confirmarDescarte } from './descartar';
 import { useConjuntoCrud } from './conjuntoCrud';
 import { vigilarCarpeta } from './vigilancia';
 
 const CODIFICACION = 'windows-1252';
-const RE_EXTENSIONES = new RegExp(`\\.(${EXTENSIONES_PROGRAMA.join('|')})$`, 'i');
+/** Más de estos archivos .TXT no se leen al abrir la carpeta para ver si llevan SQL: el tipo se afina al abrir cada uno. */
+const MAX_ARCHIVOS_A_REVISAR = 300;
 
 export interface ArchivoPrograma {
   nombre: string;
@@ -119,10 +120,24 @@ export const useProgramas = create<EstadoProgramas>((set, get) => ({
   abrirCarpetaEn: async (ruta) => {
     try {
       const entradas = await window.api.listarCarpeta(ruta);
-      const archivos = entradas
-        .filter((e) => RE_EXTENSIONES.test(e.nombre))
-        .map((e) => ({ nombre: e.nombre, ruta: e.ruta, miembro: miembroDeArchivo(e.nombre), info: infoDeArchivo(e.nombre)! }))
-        .sort((a, b) => a.miembro.localeCompare(b.miembro));
+      const candidatos = entradas.flatMap((e) => {
+        const info = infoDeArchivo(e.nombre, ruta);
+        return info ? [{ nombre: e.nombre, ruta: e.ruta, miembro: miembroDeArchivo(e.nombre), info }] : [];
+      });
+      // Los .TXT de una exportación no dicen si el COBOL lleva SQL: se mira el texto (si no son demasiados).
+      const porRevisar = candidatos.filter((c) => tipoSeDeduceDelTexto(c.nombre));
+      if (porRevisar.length <= MAX_ARCHIVOS_A_REVISAR) {
+        await Promise.all(
+          porRevisar.map(async (c) => {
+            try {
+              c.info = afinarTipoPorTexto(c.info, await window.api.leerFuente(c.ruta, CODIFICACION));
+            } catch {
+              // Sin poder leerlo se queda con el tipo por su origen.
+            }
+          }),
+        );
+      }
+      const archivos = candidatos.sort((a, b) => a.miembro.localeCompare(b.miembro));
       vigilarCarpeta(ruta);
       set({
         carpeta: ruta,
@@ -141,7 +156,7 @@ export const useProgramas = create<EstadoProgramas>((set, get) => ({
       set({
         ...sinPrograma,
         texto,
-        info: a.info,
+        info: tipoSeDeduceDelTexto(a.nombre) ? afinarTipoPorTexto(a.info, texto) : a.info,
         miembro: a.miembro,
         nombreArchivo: a.nombre,
         ruta: a.ruta,

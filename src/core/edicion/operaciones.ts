@@ -271,6 +271,12 @@ export function eliminarRegistro(p: PantallaDSPF, regId: string): PantallaDSPF {
   }
 
   n.registros = n.registros.filter((r) => !quitar.has(r.id));
+  // Sin más subfiles, la línea de mensajes que agregó «Completar subfile» (solo MENSAJE) ya no hace falta.
+  if (objetivo.clase !== 'normal' && !n.registros.some((r) => r.clase === 'control-subfile')) {
+    n.registros = n.registros.filter(
+      (r) => !(r.nombre === NOMBRE_MENSAJES && r.elementos.length === 1 && r.elementos[0].tipo === 'campo' && r.elementos[0].nombre === 'MENSAJE'),
+    );
+  }
   return n;
 }
 
@@ -663,6 +669,9 @@ export function actualizarTecla(
   return n;
 }
 
+/** Registro (OVERLAY) con la línea de mensajes del programa. */
+export const NOMBRE_MENSAJES = 'MSG';
+
 /** Opciones del subfile, como en el CRUD. */
 export const TEXTO_OPCIONES_SUBFILE = 'Opciones: 2=Modificar   4=Eliminar   5=Consultar';
 
@@ -754,7 +763,27 @@ export function completarSubfile(p: PantallaDSPF, regId: string): ResultadoCompl
       avisos.push(`No se agregó la línea de opciones (2=Modificar 4=Eliminar 5=Consultar): la fila ${Math.max(1, fila)} del control no está libre.`);
     }
   }
-  return { pantalla: n, agregados, avisos };
+  // Línea de mensajes (MENSAJE): donde el programa muestra «Registro eliminado.» y los errores. Va en un
+  // registro aparte con OVERLAY (un campo del control debajo de la página del subfile da el error CPD7812).
+  // En una ventana no se agrega: su tamaño lo decide quien la diseñó.
+  const hayMensaje = n.registros.some(
+    (r) => r.clase === 'normal' && !tiene(r, 'WINDOW') && r.elementos.some((e) => e.tipo === 'campo' && /^(MENSAJE|MSG|MENSAJ)/i.test(e.nombre)),
+  );
+  if (!hayMensaje && !tiene(ctl, 'WINDOW')) {
+    // Sobre el pie de teclas (PIE), si hay.
+    const filasPie = n.registros.find((r) => r.nombre.toUpperCase() === NOMBRE_PIE)?.elementos.flatMap((e) => (e.fila !== null ? [e.fila] : [])) ?? [];
+    const fila = Math.min(n.tamano.filas - 2, filasPie.length > 0 ? Math.min(...filasPie) - 1 : n.tamano.filas - 2);
+    if (hayRegistroConNombre(n, NOMBRE_MENSAJES)) {
+      avisos.push(`Ya hay un registro ${NOMBRE_MENSAJES} sin campo MENSAJE: agréguelo a mano.`);
+    } else if (fila >= 1) {
+      const reg = registroVacio(NOMBRE_MENSAJES, [kw('OVERLAY')]);
+      const c = crearCampo({ nombre: 'MENSAJE', longitud: Math.min(70, n.tamano.columnas - 4), tipoDato: 'A', uso: 'salida', fila, columna: 2 });
+      c.keywords.push(kw('DSPATR', 'HI'));
+      reg.elementos.push(c);
+      n.registros.push(reg);
+      agregados.push(`el registro ${NOMBRE_MENSAJES} con MENSAJE en la fila ${fila} (donde el programa muestra los avisos)`);
+    }
+  }  return { pantalla: n, agregados, avisos };
 }
 // ---------------------------------------------------------------------------
 // Teclas básicas (F1, F3, F12), ayuda de teclas y pie

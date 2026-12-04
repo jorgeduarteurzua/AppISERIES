@@ -29,6 +29,31 @@ describe('validar', () => {
     expect(validar(p)).toEqual([]);
   });
 
+  it('DSPATR(PR) y los demás atributos de entrada en un campo solo de salida o en un texto son un error (CPD7552)', () => {
+    let p = base();
+    const c = agregarCampo(p, regId(p), { fila: 3, columna: 10 });
+    p = actualizarElemento(c.pantalla, regId(p), c.elementoId, {
+      nombre: 'DV',
+      uso: 'salida',
+      keywords: [{ nombre: 'DSPATR', parametros: 'UL', indicadores: [] }, { nombre: 'DSPATR', parametros: 'PR', indicadores: [{ numero: 41, negado: false }] }],
+    });
+    expect(mensajes(validar(p), 'error').join(' ')).toMatch(/DV: DSPATR\(PR\) solo vale en un campo con entrada .* solo de salida \(CPD7552\)/);
+    // Con entrada y salida queda bien; sin el atributo también.
+    const ambos = actualizarElemento(p, regId(p), c.elementoId, { uso: 'ambos' });
+    expect(validar(ambos)).toEqual([]);
+    const sinPr = actualizarElemento(p, regId(p), c.elementoId, { keywords: [{ nombre: 'DSPATR', parametros: 'UL', indicadores: [] }] });
+    expect(validar(sinPr)).toEqual([]);
+    // MDT, OID y SP también; HI y UL valen siempre; DSPATR(&campo) no se revisa.
+    const mdt = actualizarElemento(p, regId(p), c.elementoId, { keywords: [{ nombre: 'DSPATR', parametros: 'HI MDT', indicadores: [] }] });
+    expect(mensajes(validar(mdt), 'error').join(' ')).toMatch(/DSPATR\(MDT\)/);
+    const deProgramaOk = actualizarElemento(p, regId(p), c.elementoId, { keywords: [{ nombre: 'DSPATR', parametros: '&ATR', indicadores: [] }] });
+    expect(validar(deProgramaOk)).toEqual([]);
+    // Un texto con DSPATR(PR).
+    const b0 = base();
+    const t = agregarConstante(b0, regId(b0), 3, 1, 'Nombre:');
+    const conPr = actualizarElemento(t.pantalla, t.pantalla.registros[0].id, t.elementoId, { keywords: [{ nombre: 'DSPATR', parametros: 'PR', indicadores: [] }] });
+    expect(mensajes(validar(conPr), 'error').join(' ')).toMatch(/un texto \(CPD7552\)/);
+  });
   it('una pantalla sin registros es un error', () => {
     const p = { ...base(), registros: [] };
     expect(mensajes(validar(p), 'error')).toEqual(['La pantalla no tiene ningún registro.']);

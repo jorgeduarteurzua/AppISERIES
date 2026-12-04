@@ -10,11 +10,13 @@ import { FormularioNuevoRegistro } from './componentes/FormularioNuevoRegistro';
 import { PanelPropiedades } from './componentes/propiedades/PanelPropiedades';
 import { BotonesGuardar } from './componentes/BotonesGuardar';
 import { guardarPantalla } from './estado/guardado';
+import { AccionesFuentes } from './componentes/AccionesFuentes';
 import { BotonAs400 } from './as400/BotonAs400';
 import { fuentesDePantalla } from './estado/fuentesEnvio';
 import { nombreCortoPantalla as nombreCorto } from './estado/nombres';
 import { ID_TODOS } from '@core/render/lienzo';
 import { DialogoCamposArchivo } from './componentes/DialogoCamposArchivo';
+import { DialogoDetalleArchivo } from './componentes/DialogoDetalleArchivo';
 import { asegurarTeclasYAyuda } from '@core/edicion/operaciones';
 import { useGuardado } from './estado/guardado';
 import { CamposSinPosicion } from './componentes/CamposSinPosicion';
@@ -45,6 +47,7 @@ export function SeccionPantallas() {
   const [nuevaPantallaAbierta, setNuevaPantallaAbierta] = useState(false);
   const [nuevoRegistroAbierto, setNuevoRegistroAbierto] = useState(false);
   const [camposArchivoAbierto, setCamposArchivoAbierto] = useState(false);
+  const [detalleAbierto, setDetalleAbierto] = useState(false);
   const [generarAbierto, setGenerarAbierto] = useState(false);
 
   /** F1, F3 y F12 si faltan; AYUDA y PIE de nuevo, con las teclas que tenga la pantalla. */
@@ -87,9 +90,6 @@ export function SeccionPantallas() {
     <div className="app">
       <header className="app-barra">
         <span className="app-titulo">Pantallas DSPF</span>
-        <button onClick={abrirCarpeta}>Abrir carpeta…</button>
-        <button onClick={importarArchivos}>Importar fuentes…</button>
-        <button onClick={() => setNuevaPantallaAbierta(true)}>Nueva pantalla…</button>
         <button
           type="button"
           className="boton-secundario"
@@ -112,6 +112,15 @@ export function SeccionPantallas() {
           type="button"
           className="boton-secundario"
           disabled={!pantalla}
+          title="Agregar el formato de detalle de un archivo: lo que muestran las opciones 2=Modificar y 5=Consultar del subfile"
+          onClick={() => setDetalleAbierto(true)}
+        >
+          Detalle de un archivo…
+        </button>
+        <button
+          type="button"
+          className="boton-secundario"
+          disabled={!pantalla}
           title="Generar el programa COBOL que atiende esta pantalla"
           onClick={() => setGenerarAbierto(true)}
         >
@@ -124,6 +133,7 @@ export function SeccionPantallas() {
           tieneRuta={rutaActual !== null}
           alGuardar={(como) => void guardarPantalla(como)}
         />
+        <span className="barra-separador" aria-hidden="true" />
         <BotonAs400
           hayObjeto={pantalla !== null}
           obtenerFuentes={fuentesDePantalla}
@@ -148,6 +158,7 @@ export function SeccionPantallas() {
       )}
 
       {camposArchivoAbierto && <DialogoCamposArchivo onCerrar={() => setCamposArchivoAbierto(false)} />}
+      {detalleAbierto && <DialogoDetalleArchivo onCerrar={() => setDetalleAbierto(false)} />}
       {generarAbierto && <DialogoGenerarPrograma onCerrar={() => setGenerarAbierto(false)} />}
       {nuevaPantallaAbierta && (
         <FormularioNuevaPantalla onCerrar={() => setNuevaPantallaAbierta(false)} />
@@ -159,6 +170,13 @@ export function SeccionPantallas() {
             <h3>
               {carpeta ? 'Fuentes en carpeta' : 'Fuentes'} ({archivos.length})
             </h3>
+            <AccionesFuentes
+              acciones={[
+                { texto: 'Abrir…', nombre: 'Abrir carpeta…', titulo: 'Abrir una carpeta con fuentes DSPF (por ejemplo QDSPSRC)', alPulsar: () => void abrirCarpeta() },
+                { texto: 'Importar…', nombre: 'Importar fuentes…', titulo: 'Importar uno o más fuentes DDS', alPulsar: () => void importarArchivos() },
+                { texto: 'Nueva…', nombre: 'Nueva pantalla…', titulo: 'Crear una pantalla nueva', alPulsar: () => setNuevaPantallaAbierta(true) },
+              ]}
+            />
             {archivos.length === 0 ? (
               <p className="tenue">
                 Abre la carpeta QDSPSRC, importa fuentes DDS o crea una pantalla nueva.

@@ -36,8 +36,48 @@ export function extensionDe(nombre: string): string {
   return m ? m[1].toLowerCase() : '';
 }
 
-export function infoDeArchivo(nombre: string): InfoTipoPrograma | null {
-  return TIPOS_PROGRAMA[extensionDe(nombre)] ?? null;
+/** Programa que corresponde a cada archivo fuente del IBM i (lo que dice dónde estaba el miembro). */
+const POR_ARCHIVO_FUENTE: Record<string, InfoTipoPrograma> = {
+  QCBLSRC: TIPOS_PROGRAMA.cbl,
+  QCBLLESRC: TIPOS_PROGRAMA.cblle,
+  QCLSRC: TIPOS_PROGRAMA.clp,
+  QCLLESRC: TIPOS_PROGRAMA.clle,
+  QRPGSRC: TIPOS_PROGRAMA.rpg,
+  QRPGLESRC: TIPOS_PROGRAMA.rpgle,
+};
+
+/** Archivo fuente de una exportación: `GXCPSMI_QCBLSRC_120216_142832_TABLA1P.TXT` es de QCBLSRC. '' si no lo dice. */
+export function archivoFuenteDeExportacion(nombre: string): string {
+  const m = /^[A-Z0-9$#@]+_(Q[A-Z0-9$#@]+)_\d+_\d+_/i.exec(nombre.replace(/^.*[\\/]/, ''));
+  return m ? m[1].toUpperCase() : '';
+}
+
+/**
+ * Qué programa es un archivo. Por su extensión (.cbl, .sqlcbl, .clp...) y, si es un .TXT de una exportación
+ * del IBM i, por el archivo fuente del que salió (QCBLSRC es COBOL, QCLSRC es CL) o por el nombre de la
+ * carpeta que se abrió. Un .TXT sin ninguna de esas pistas no es un programa.
+ */
+export function infoDeArchivo(nombre: string, carpeta?: string): InfoTipoPrograma | null {
+  const ext = extensionDe(nombre);
+  if (TIPOS_PROGRAMA[ext]) return TIPOS_PROGRAMA[ext];
+  if (ext !== 'txt') return null;
+  const deCarpeta = (carpeta ?? '').replace(/[\\/]+$/, '').replace(/^.*[\\/]/, '').toUpperCase();
+  // Si el nombre dice de qué archivo fuente salió (QDDSSRC, por ejemplo), manda el nombre y no la carpeta.
+  const origen = archivoFuenteDeExportacion(nombre);
+  return POR_ARCHIVO_FUENTE[origen !== '' ? origen : deCarpeta] ?? null;
+}
+
+/** El archivo se abrió por su origen y no por su extensión: el tipo exacto (CBL o SQLCBL) se ve en el texto. */
+export const tipoSeDeduceDelTexto = (nombre: string): boolean => extensionDe(nombre) === 'txt';
+
+/**
+ * Un programa COBOL que lleva EXEC SQL es COBOL con SQL (SQLCBL, o SQLCBLLE si era ILE). Solo vale para
+ * los archivos cuyo tipo no lo dice la extensión (los .TXT de una exportación).
+ */
+export function afinarTipoPorTexto(info: InfoTipoPrograma, texto: string): InfoTipoPrograma {
+  if (info.lenguaje !== 'cobol' || info.tipo.startsWith('SQL')) return info;
+  const conSql = texto.split(/\r?\n/).some((l) => l.length > 7 && l[6] !== '*' && l[6] !== '/' && /\bEXEC\s+SQL\b/i.test(l));
+  return conSql ? (info.tipo === 'CBLLE' ? TIPOS_PROGRAMA.sqlcblle : TIPOS_PROGRAMA.sqlcbl) : info;
 }
 
 export function infoDeTipo(tipo: string): InfoTipoPrograma | null {

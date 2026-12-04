@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { DestinoGuardado, EntradaConexion, PasoEnvio, PeticionEnvio, ResultadoEnvio } from '../../src/core/as400/tipos';
 import type { PeticionTraer, ResultadoListado, ResultadoTraer } from '../../src/core/as400/miembros';
 import type { RespuestaConexion } from '../main/as400/ipc';
+import type { CatalogoRelaciones } from '../../src/core/relaciones/guardadas';
+import type { RespuestaRelaciones } from '../main/relaciones';
 
 /**
  * Puente seguro entre el renderer (React) y el proceso principal.
@@ -55,6 +57,12 @@ const api = {
    */
   escribirFuente: (ruta: string, texto: string, codificacion?: string): Promise<string | null> =>
     ipcRenderer.invoke('fs:escribirFuente', ruta, texto, codificacion),
+
+  /** Relaciones entre archivos guardadas (un catálogo para toda la aplicación). */
+  relaciones: {
+    leer: (): Promise<RespuestaRelaciones> => ipcRenderer.invoke('relaciones:leer'),
+    guardar: (catalogo: CatalogoRelaciones): Promise<RespuestaRelaciones> => ipcRenderer.invoke('relaciones:guardar', catalogo),
+  },
 
   /** Conexión al AS400 (FTP). La contraseña entra pero nunca vuelve. */
   as400: {

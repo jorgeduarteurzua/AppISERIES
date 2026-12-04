@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { definicionDe, estructuraDe, palabraEn } from './estructura';
-import { infoDeArchivo, miembroDeArchivo, secuenciaDeLinea } from './lenguaje';
+import { afinarTipoPorTexto, archivoFuenteDeExportacion, infoDeArchivo, miembroDeArchivo, secuenciaDeLinea, tipoSeDeduceDelTexto } from './lenguaje';
 import { revisarFuente } from './revision';
 
 const COBOL = [
@@ -150,5 +150,39 @@ describe('COPY DDS', () => {
     expect(describirCopia(p, leerCopiaDds('       COPY DDS-R01-O OF PANT.')!)).toEqual(['  NOMBRE     20A B', '  TOTAL      7,2S O', '  CLAVE      5A H']);
     expect(describirCopia(p, leerCopiaDds('       COPY DDS-R01-INDIC OF PANT.')!)).toEqual(['R01: IN50']);
     expect(describirCopia(p, leerCopiaDds('       COPY DDS-X99-I OF PANT.')!)).toBeNull();
+  });
+});
+
+describe('programas en un .TXT exportado del IBM i', () => {
+  const COBOL = 'GXCPSMI_QCBLSRC_120216_142832_ASQRY03P.TXT';
+  it('el archivo fuente del nombre dice el lenguaje (QCBLSRC es COBOL, QCLSRC es CL)', () => {
+    expect(archivoFuenteDeExportacion(COBOL)).toBe('QCBLSRC');
+    expect(archivoFuenteDeExportacion('C:/fuentes/GXCPSMI_QCLSRC_120216_142832_CARLIB.TXT')).toBe('QCLSRC');
+    expect(archivoFuenteDeExportacion('TABLA1P.txt')).toBe('');
+    expect(infoDeArchivo(COBOL)).toMatchObject({ tipo: 'CBL', lenguaje: 'cobol', envio: 'CBL', archivoFuente: 'QCBLSRC' });
+    expect(infoDeArchivo('GXCPSMI_QCLSRC_120216_142832_CARLIB.TXT')).toMatchObject({ tipo: 'CLP', lenguaje: 'cl' });
+    expect(infoDeArchivo('GXCPSMI_QRPGLESRC_120216_142832_PGMX.TXT')).toMatchObject({ tipo: 'RPGLE', envio: null });
+  });
+  it('también por el nombre de la carpeta que se abrió, y sin esa pista no es un programa', () => {
+    expect(infoDeArchivo('ACTCTL.TXT', 'C:/fuentes/QCBLSRC')).toMatchObject({ lenguaje: 'cobol' });
+    expect(infoDeArchivo('ACTCTL.TXT', 'C:\\fuentes\\qclsrc\\')).toMatchObject({ lenguaje: 'cl' });
+    expect(infoDeArchivo('ACTCTL.TXT', 'C:/fuentes/QDDSSRC')).toBeNull();
+    expect(infoDeArchivo('ACTCTL.TXT')).toBeNull();
+    // Un archivo con extensión de programa no depende de la carpeta.
+    expect(infoDeArchivo('X.clp', 'C:/fuentes/QCBLSRC')).toMatchObject({ tipo: 'CLP' });
+    expect(infoDeArchivo('GXCPSMI_QDDSSRC_120216_142832_TABLA1.TXT')).toBeNull();
+    // Si el nombre dice de qué archivo salió, manda el nombre y no la carpeta.
+    expect(infoDeArchivo('GXCPSMI_QDDSSRC_120216_142832_TABLA1.TXT', 'C:/fuentes/QCBLSRC')).toBeNull();
+    expect(infoDeArchivo('GXCPSMI_QCLSRC_120216_142832_CARLIB.TXT', 'C:/fuentes/QCBLSRC')).toMatchObject({ tipo: 'CLP' });
+  });
+  it('un COBOL con EXEC SQL en el código es COBOL con SQL; en un comentario, no', () => {
+    const cbl = infoDeArchivo(COBOL)!;
+    expect(tipoSeDeduceDelTexto(COBOL)).toBe(true);
+    expect(tipoSeDeduceDelTexto('X.cbl')).toBe(false);
+    expect(afinarTipoPorTexto(cbl, '       PROCEDURE DIVISION.\n           EXEC SQL COMMIT END-EXEC.\n').tipo).toBe('SQLCBL');
+    expect(afinarTipoPorTexto(cbl, '       PROCEDURE DIVISION.\n      *    EXEC SQL COMMIT END-EXEC.\n').tipo).toBe('CBL');
+    expect(afinarTipoPorTexto(cbl, '           MOVE 1 TO X.\n').tipo).toBe('CBL');
+    expect(afinarTipoPorTexto(infoDeArchivo('X_QCBLLESRC_1_2_P.TXT')!, '    EXEC SQL X END-EXEC\n').tipo).toBe('SQLCBLLE');
+    expect(afinarTipoPorTexto(infoDeArchivo('GXCPSMI_QCLSRC_1_2_P.TXT')!, '    EXEC SQL X END-EXEC\n').tipo).toBe('CLP');
   });
 });

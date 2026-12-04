@@ -128,6 +128,25 @@ describe('Pantallas: generar programa sin el archivo abierto en Tablas', () => {
   });
 });
 
+describe('Pantallas: detalle de un archivo', () => {
+  it('agrega la ventana de detalle con los campos del archivo y avisa del indicador de protección', async () => {
+    useStore.setState({ modoEdicion: true });
+    render(<SeccionPantallas />);
+    fireEvent.click(screen.getByRole('button', { name: 'Detalle de un archivo…' }));
+    const dialogo = screen.getByRole('dialog', { name: 'Detalle de un archivo' });
+    expect(within(dialogo).getByText(/2 campos, llave: RUT/)).toBeTruthy();
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Agregar el detalle' }));
+    expect(screen.queryByRole('dialog', { name: 'Detalle de un archivo' })).toBeNull();
+    const dds = generarDspf(useStore.getState().pantalla!);
+    expect(dds).toMatch(/R DT01 +WINDOW\(/);
+    expect(dds).toContain('REFFLD(NOMBRE CLIENTES)');
+    expect(dds).toContain('DSPATR(PR)');
+    expect(useStore.getState().modificado).toBe(true);
+    const { useGuardado } = await import('../estado/guardado');
+    expect(useGuardado.getState().mensaje).toMatch(/Detalle DT01 agregado.*indicador 41/);
+  });
+});
+
 describe('Pantallas: Teclas y ayuda con un AYUDA propio', () => {
   it('pide confirmacion antes de reemplazarlo y no cambia nada si se rechaza', () => {
     useStore.setState({ modoEdicion: true });

@@ -15,6 +15,7 @@ import type { CampoDeArchivo, ResolverArchivo } from '../edicion/camposDeArchivo
 import type { Campo, IndicadorCond, Keyword, PantallaDSPF, Registro } from '../modelo/pantalla';
 import { parametroDe } from '../tablas/modelo';
 import { TECLAS_BASICAS, formatoDeAyuda } from '../edicion/operaciones';
+import { RE_NOMBRE, areaA, areaB, comentario, envolver, parrafo, picDe, startPorLlave } from './cobolFormato';
 
 export type TipoProgramaPantalla = 'CBL' | 'CBLLE' | 'SQLCBL' | 'SQLCBLLE';
 
@@ -34,28 +35,6 @@ export interface OpcionesProgramaPantalla {
 export interface ResultadoProgramaPantalla {
   cobol: string;
   advertencias: string[];
-}
-
-// --- Formato fijo ---
-const areaA = (t: string): string => `       ${t}`;
-const areaB = (t: string, nivel = 0): string => `           ${'   '.repeat(nivel)}${t}`;
-const comentario = (t = ''): string => `      *${t}`;
-const parrafo = (nombre: string): string[] => [areaA(`${nombre}.`), comentario('-'.repeat(nombre.length))];
-const RE_NOMBRE = /^[A-Z$#@][A-Z0-9$#@_]{0,9}$/;
-
-/** Reparte palabras en líneas del área B sin pasar de la columna 72. */
-function envolver(palabras: string[], nivel: number, primera = ''): string[] {
-  const ancho = 72 - 11 - nivel * 3;
-  const lineas: string[] = [];
-  let actual = primera;
-  for (const p of palabras) {
-    if (actual !== '' && actual.length + 1 + p.length > ancho) {
-      lineas.push(actual);
-      actual = `   ${p}`;
-    } else actual = actual === '' ? p : `${actual} ${p}`;
-  }
-  if (actual !== '') lineas.push(actual);
-  return lineas.map((l) => areaB(l, nivel));
 }
 
 const usoEntrada = (c: Campo) => c.uso === 'entrada' || c.uso === 'ambos' || c.uso === 'oculto';
@@ -96,17 +75,6 @@ function indicadoresDe(r: Registro): number[] {
 function indicadorDe(r: Registro, nombre: string): IndicadorCond | null {
   const k = r.keywords.find((x: Keyword) => x.nombre === nombre);
   return k?.indicadores[0] ?? null;
-}
-
-/** PIC de una variable de trabajo para un campo del archivo. */
-function picDe(c: CampoDeArchivo): string {
-  if (c.tipo === 'L') return 'X(10)';
-  if (c.tipo === 'T') return 'X(8)';
-  if (c.tipo === 'Z') return 'X(26)';
-  if (c.tipo === 'A' || c.tipo === '') return `X(${c.longitud})`;
-  const enteros = c.longitud - c.decimales;
-  if (c.decimales === 0) return `S9(${c.longitud})`;
-  return enteros > 0 ? `S9(${enteros})V9(${c.decimales})` : `SV9(${c.decimales})`;
 }
 
 /** Uso de un archivo en un formato: los campos de la pantalla que vienen de él. */
@@ -180,6 +148,36 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
   const tablaSql = (a: string) => (op.bibliotecaDatos?.trim() ? `${op.bibliotecaDatos.trim().toUpperCase()}/${a}` : a);
   const hv = (c: CampoDeArchivo, a: string) => `${c.nombre}-${a}`.slice(0, 30);
 
+  // --- Detalle de las opciones 2 (modificar) y 5 (consultar) de un subfile ---
+  const todasLasLlaves = (u: UsoArchivo) => u.llaves.every((k) => u.campos.some((c) => c.archivo.nombre === k.nombre));
+  const llavesEnEntrada = (u: UsoArchivo) => u.llaves.every((k) => u.campos.some((c) => c.archivo.nombre === k.nombre && usoEntrada(c.pantalla)));
+  /**
+   * Formato donde se muestra un registro del archivo: uno normal con todos los campos de su llave.
+   * Se prefiere el que tiene la llave de entrada (se escribe en la pantalla); si no, la llave se muestra
+   * y la deja quien lo llama (la opción del subfile).
+   */
+  const detalleDe = (archivo: string): Registro | undefined => {
+    const uso = (f: Registro) => usoDe(f).find((x) => x.archivo === archivo && x.llaves.length > 0 && todasLasLlaves(x));
+    const candidatos = formatos.filter((f) => f.clase === 'normal' && !soloEscritura(f) && uso(f));
+    return candidatos.find((f) => llavesEnEntrada(uso(f)!)) ?? candidatos[0];
+  };
+  const detallesDeOpciones = new Set<Registro>();
+  for (const ctl of formatos.filter((r) => r.clase === 'control-subfile')) {
+    const sfl = sflDe(ctl);
+    const u = sfl && camposDe(sfl).some(esOpcion) ? usoDe(sfl)[0] : undefined;
+    if (!u || u.llaves.length === 0 || !llavesEnEntrada(u)) continue;
+    const d = detalleDe(u.archivo);
+    if (d) detallesDeOpciones.add(d);
+  }
+  /** Indicador que protege los campos del detalle (DSPATR(PR) con indicador), para consultar sin modificar. */
+  const indicadorProteccion = (r: Registro): number | null => {
+    for (const c of camposDe(r)) {
+      const k = c.keywords.find((x) => x.nombre === 'DSPATR' && /\bPR\b/i.test(x.parametros) && x.indicadores.length === 1 && !x.indicadores[0].negado);
+      if (k) return k.indicadores[0].numero;
+    }
+    return null;
+  };
+
   const teclas = [...p.teclasFuncion].sort((a, b) => a.numero - b.numero);
   const hayTecla = (n: number) => teclas.some((t) => t.numero === n);
 
@@ -237,6 +235,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     areaA('77 SALIR-WS              PIC X(1).'),
     areaA('77 HAY-REG               PIC X(1).'),
     ...(p.registros.some((r) => r.clase === 'subfile' && camposDe(r).some(esOpcion)) ? [areaA('77 HAY-OPC               PIC X(1).')] : []),
+    ...(detallesDeOpciones.size > 0 ? [areaA('77 MODO-WS               PIC X(1).')] : []),
     areaA('77 MENSAJE-WS            PIC X(78).'),
     areaA('77 I-ON                  PIC 1 VALUE B"1".'),
     areaA('77 I-OFF                 PIC 1 VALUE B"0".'),
@@ -347,6 +346,32 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     const f = r.nombre;
     const sfl = sflDe(r);
     const msg = mensajeEn(r);
+    // El mensaje va al campo MENSAJE del formato o de un formato que se escribe con él (el pie, una línea de mensajes).
+    const mensajes = (reg: Registro, propio: Campo | undefined): string[] => {
+      const destinos = propio
+        ? [{ formato: reg.nombre, campo: propio.nombre }]
+        : [...escritosAntes(reg), ...escritosDespues(reg)].flatMap((x) => {
+            const m = mensajeEn(x);
+            return m ? [{ formato: x.nombre, campo: m.nombre }] : [];
+          });
+      if (destinos.length === 0) return [];
+      return [
+        ...destinos.map((d) => areaB(`MOVE MENSAJE-WS TO ${d.campo} OF ${d.formato}-OO`, 1)),
+        areaB('MOVE SPACES     TO MENSAJE-WS', 1),
+      ];
+    };
+    // Detalle de las opciones del subfile: en consulta (modo "C") se protegen los campos.
+    const indProteccion = detallesDeOpciones.has(r) ? indicadorProteccion(r) : null;
+    const proteccion = (reg: Registro): string[] =>
+      indProteccion !== null && conIndicadores(reg)
+        ? [
+            areaB('IF MODO-WS = "C"', 1),
+            areaB(`MOVE I-ON  TO IN${String(indProteccion).padStart(2, '0')} OF ${f}-O-INDIC`, 2),
+            areaB('ELSE', 1),
+            areaB(`MOVE I-OFF TO IN${String(indProteccion).padStart(2, '0')} OF ${f}-O-INDIC`, 2),
+            areaB('END-IF', 1),
+          ]
+        : [];
     const ramas: string[] = [];
     const rama = (cond: string, ...sentencias: string[]) => ramas.push(areaB(`WHEN ${cond}`, 2), ...sentencias.map((s) => areaB(s, 3)));
     if (hayTecla(3)) rama('F3', 'MOVE "S" TO SALIR-WS');
@@ -363,7 +388,8 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       ...(sfl ? [areaB(`PERFORM CARGAR-${sfl.nombre}`)] : []),
       areaB(`MOVE "N" TO FIN-${f}`),
       areaB(`PERFORM UNTIL FIN-${f} = "S" OR SALIR-WS = "S"`),
-      ...(msg ? [areaB(`MOVE MENSAJE-WS TO ${msg.nombre} OF ${f}-OO`, 1), areaB('MOVE SPACES     TO MENSAJE-WS', 1)] : []),
+      ...mensajes(r, msg),
+      ...proteccion(r),
       ...escritosAntes(r).map((x) => areaB(`PERFORM ESCRIBIR-${x.nombre}`, 1)),
       ...escribir(r, 1),
       ...escritosDespues(r).map((x) => areaB(`PERFORM ESCRIBIR-${x.nombre}`, 1)),
@@ -390,17 +416,47 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     }
     if (!sfl) {
       // INTRO en un formato normal: leer los datos por la llave (si la pantalla tiene sus campos).
-      const leibles = usoDe(r).filter((u) => u.llaves.length > 0 && u.llaves.every((k) => u.campos.some((c) => c.archivo.nombre === k.nombre && usoEntrada(c.pantalla))));
+      const esDetalle = detallesDeOpciones.has(r);
+      // En el detalle de las opciones del subfile la llave puede ser de salida: la deja la opción.
+      const leibles = usoDe(r).filter((u) => u.llaves.length > 0 && (llavesEnEntrada(u) || (esDetalle && todasLasLlaves(u))));
       for (const u of usoDe(r).filter((x) => !leibles.includes(x))) {
         adv.push(`${f}: no tiene como entrada todos los campos de la llave de ${u.archivo} (${u.llaves.map((k) => k.nombre).join(', ') || 'sin llave'}); no se genera su lectura por llave.`);
       }
-      t.push(
-        ...parrafo(`PROCESAR-${f}`),
-        comentario(` INTRO en ${f}: valide los datos y haga lo que corresponde.`),
-        ...leibles.map((u) => areaB(`PERFORM LEER-${u.archivo}-${f}`)),
-        areaB('CONTINUE.'),
-        comentario(),
-      );
+      const u0 = leibles[0];
+      if (esDetalle) {
+        // Opción 2: INTRO graba los cambios. Opción 5: INTRO solo vuelve. Sin opción (formato inicial): lee por la llave.
+        const graba = u0 !== undefined && sinRepetir(u0.campos.filter((c) => usoEntrada(c.pantalla))).some((c) => !sql || !c.archivo.llave);
+        t.push(
+          ...parrafo(`PROCESAR-${f}`),
+          comentario(` INTRO: con la opcion 2 graba; con la 5 solo vuelve.`),
+          areaB('EVALUATE MODO-WS'),
+          areaB('WHEN "M"', 1),
+          ...(graba
+            ? [
+                areaB('MOVE SPACES TO MENSAJE-WS', 2),
+                areaB(`PERFORM MODIFICAR-${u0.archivo}-${f}`, 2),
+                areaB('IF MENSAJE-WS = SPACES', 2),
+                areaB('MOVE "Registro modificado." TO MENSAJE-WS', 3),
+                areaB(`MOVE "S" TO FIN-${f}`, 3),
+                areaB('END-IF', 2),
+              ]
+            : [comentario('    Grabe aqui los cambios.'), areaB(`MOVE "S" TO FIN-${f}`, 2)]),
+          areaB('WHEN "C"', 1),
+          areaB(`MOVE "S" TO FIN-${f}`, 2),
+          areaB('WHEN OTHER', 1),
+          ...(u0 && llavesEnEntrada(u0) ? [areaB(`PERFORM LEER-${u0.archivo}-${f}`, 2)] : [areaB('CONTINUE', 2)]),
+          areaB('END-EVALUATE.'),
+          comentario(),
+        );
+      } else {
+        t.push(
+          ...parrafo(`PROCESAR-${f}`),
+          comentario(` INTRO en ${f}: valide los datos y haga lo que corresponde.`),
+          ...leibles.map((u) => areaB(`PERFORM LEER-${u.archivo}-${f}`)),
+          areaB('CONTINUE.'),
+          comentario(),
+        );
+      }
       for (const u of leibles) t.push(...accesoPorLlave(u, f));
     } else {
       t.push(...subfile(r, sfl));
@@ -420,8 +476,11 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
         .map((c) => (sql ? areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${hv(c.archivo, a)}`, nivel) : areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${c.archivo.nombre} OF REG-${a}`, nivel)));
     const llavePantalla = (k: CampoDeArchivo) => u.campos.find((c) => c.archivo.nombre === k.nombre)!.pantalla.nombre;
     o.push(...parrafo(`LEER-${a}-${f}`), comentario(` Lee ${a} por su llave y muestra sus datos en ${f}.`));
+    // Con la llave de salida (detalle de una opción del subfile) la deja quien llama, ya en el archivo.
+    const llaveDeLaOpcion = !llavesEnEntrada(u);
+    if (llaveDeLaOpcion) o.push(comentario(' La llave ya viene cargada por la opcion del subfile.'));
     if (sql) {
-      for (const k of u.llaves) o.push(areaB(`MOVE ${llavePantalla(k)} OF ${f}-II TO ${hv(k, a)}`));
+      if (!llaveDeLaOpcion) for (const k of u.llaves) o.push(areaB(`MOVE ${llavePantalla(k)} OF ${f}-II TO ${hv(k, a)}`));
       const unicos = sinRepetir(u.campos);
       const columnas = unicos.map((c) => c.archivo.nombre);
       o.push(
@@ -484,7 +543,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
         }
       }
     } else {
-      for (const k of u.llaves) o.push(areaB(`MOVE ${llavePantalla(k)} OF ${f}-II TO ${k.nombre} OF REG-${a}`));
+      if (!llaveDeLaOpcion) for (const k of u.llaves) o.push(areaB(`MOVE ${llavePantalla(k)} OF ${f}-II TO ${k.nombre} OF REG-${a}`));
       o.push(
         areaB(`READ ${a} KEY IS EXTERNALLY-DESCRIBED-KEY`),
         areaB('INVALID KEY', 1),
@@ -551,7 +610,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     ];
     if (u && sql) {
       const a = u.archivo;
-      const cursor = `C-${a}`.slice(0, 18);
+      const cursor = `C_${a}`.slice(0, 18);
       o.push(
         areaB('EXEC SQL'),
         areaB(`DECLARE ${cursor} CURSOR FOR`, 1),
@@ -581,7 +640,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       o.push(
         areaB(`INITIALIZE REG-${a}`),
         areaB(`MOVE "S" TO HAY-REG`),
-        areaB(`START ${a} KEY IS NOT LESS THAN EXTERNALLY-DESCRIBED-KEY`),
+        ...startPorLlave(a),
         areaB('INVALID KEY MOVE "N" TO HAY-REG', 1),
         areaB('END-START'),
         areaB(`PERFORM UNTIL HAY-REG = "N" OR NREL >= ${maximo}`),
@@ -712,16 +771,11 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       adv.push(`${s}: no tiene la llave de ${u.archivo} como campo oculto o de entrada; las opciones quedan para completar (use «Campos de un archivo…» o agregue HKnn ocultos con REFFLD).`);
     }
     // Formato donde se muestra un registro (el que lee el archivo por la llave).
-    const detalle =
-      u && conLlave
-        ? formatos.find(
-            (f) =>
-              f.clase === 'normal' &&
-              !soloEscritura(f) &&
-              usoDe(f).some((x) => x.archivo === u.archivo && x.llaves.length > 0 && x.llaves.every((k) => x.campos.some((c) => c.archivo.nombre === k.nombre && usoEntrada(c.pantalla)))),
-          )
-        : undefined;
+    const detalle = u && conLlave ? detalleDe(u.archivo) : undefined;
     const usoDetalle = detalle && u ? usoDe(detalle).find((x) => x.archivo === u.archivo) : undefined;
+    if (u && conLlave && !detalle) {
+      adv.push(`${s}: no hay un formato con los campos de ${u.archivo} (y su llave) para mostrar el registro; 2=Modificar y 5=Consultar quedan para completar (agréguelo con «Detalle de un archivo…» en Pantallas).`);
+    }
     for (const x of OPCIONES) {
       o.push(...parrafo(`OPCION-${x.valor}-${s}`), comentario(` ${x.valor}=${x.texto} en una fila de ${s}.`));
       if (!u || !conLlave) {
@@ -771,17 +825,25 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
         continue;
       }
       const f = detalle.nombre;
+      const protegible = indicadorProteccion(detalle) !== null;
+      if (x.valor === '5' && !protegible) {
+        adv.push(`${f}: no tiene campos protegidos con DSPATR(PR) y un indicador: en 5=Consultar los campos se pueden escribir, pero no se graba nada.`);
+      }
       o.push(
-        ...(x.valor === '2' ? [comentario(` En ${f}, con INTRO, use MODIFICAR-${a}-${f} para grabar.`)] : []),
-        ...(x.valor === '5' ? [comentario(` Para solo consultar, proteja los campos de ${f} (DSPATR(PR)).`)] : []),
+        ...(x.valor === '2' ? [comentario(` ${f}: con INTRO graba (MODIFICAR-${a}-${f}).`)] : []),
+        ...(x.valor === '5' ? [comentario(` ${f}: solo consulta, INTRO vuelve sin grabar.`)] : []),
+        areaB(`MOVE "${x.valor === '2' ? 'M' : 'C'}" TO MODO-WS`),
         ...llaveFila.map((l) => {
-          const destino = usoDetalle.campos.find((c) => c.archivo.nombre === l.k.nombre && usoEntrada(c.pantalla))!.pantalla.nombre;
-          return areaB(`MOVE ${l.campo} OF ${s}-II TO ${destino} OF ${f}-II`);
+          // La llave se pone en el detalle si es de entrada; si no, directo en el archivo (el detalle solo la muestra).
+          const campoDetalle = usoDetalle.campos.find((c) => c.archivo.nombre === l.k.nombre)!;
+          if (usoEntrada(campoDetalle.pantalla)) return areaB(`MOVE ${l.campo} OF ${s}-II TO ${campoDetalle.pantalla.nombre} OF ${f}-II`);
+          return areaB(`MOVE ${l.campo} OF ${s}-II TO ${sql ? hv(l.k, a) : `${l.k.nombre} OF REG-${a}`}`);
         }),
         areaB(`PERFORM LEER-${a}-${f}`),
         areaB('IF HAY-REG = "S"'),
         areaB(`PERFORM MOSTRAR-${f}`, 1),
-        areaB('END-IF.'),
+        areaB('END-IF'),
+        areaB('MOVE SPACES TO MODO-WS.'),
         comentario(),
       );
     }

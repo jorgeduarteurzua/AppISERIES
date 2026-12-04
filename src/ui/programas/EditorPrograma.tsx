@@ -197,7 +197,7 @@ export function EditorPrograma({ texto, lenguaje, marcas, irA, alCambiar, resolv
     const ed = monaco.editor.create(contenedor.current, {
       value: texto,
       language: ID_LENGUAJE[lenguaje],
-      theme: 'ibmi-oscuro',
+      theme: 'ibmi-5250',
       automaticLayout: true,
       lineNumbers: (n: number) => secuenciaDeLinea(n),
       lineNumbersMinChars: 8,

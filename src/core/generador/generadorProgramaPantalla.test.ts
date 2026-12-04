@@ -47,6 +47,7 @@ const DDS = [
   '     A          R R01',
   '     A            RUT       R        B  4 20REFFLD(RUT CLIENTES)',
   '     A            NOMBRE    R        B  5 20REFFLD(NOMBRE CLIENTES)',
+  '     A  41                                  DSPATR(PR)',
   '     A            SALDO     R        O  6 20REFFLD(SALDO CLIENTES)',
   '     A            MENSAJE       70A  O 22  2',
   '     A          R AYUDA                     WINDOW(5 20 8 36)',
@@ -158,8 +159,8 @@ describe('programa desde una pantalla: SQL', () => {
   });
   it('el subfile se carga con un cursor ordenado por la llave', () => {
     const cargar = parrafo(cobol, 'CARGAR-S01');
-    expect(cargar).toMatch(/DECLARE C-CLIENTES CURSOR FOR\n +SELECT RUT, NOMBRE\n +FROM DATOS\/CLIENTES\n +ORDER BY RUT/);
-    expect(cargar).toContain('FETCH C-CLIENTES');
+    expect(cargar).toMatch(/DECLARE C_CLIENTES CURSOR FOR\n +SELECT RUT, NOMBRE\n +FROM DATOS\/CLIENTES\n +ORDER BY RUT/);
+    expect(cargar).toContain('FETCH C_CLIENTES');
     expect(cargar).toContain('MOVE NOMBRE-CLIENTES TO NOMBRE OF S01-OO');
   });
   it('el detalle lee con SELECT INTO por la llave; agregar y modificar con INSERT y UPDATE', () => {
@@ -302,5 +303,81 @@ describe('programa desde una pantalla: pie con formatos de ventana', () => {
     const mostrar = parrafo(cobol, 'MOSTRAR-R01');
     expect(mostrar.indexOf('PERFORM ESCRIBIR-P01')).toBeGreaterThan(mostrar.indexOf('FORMAT "R01"'));
     expect(mostrar).not.toContain('ESCRIBIR-PW01');
+  });
+});
+
+describe('programa desde una pantalla: 2=Modificar y 5=Consultar con el detalle', () => {
+  const nativo = generarProgramaPantalla(pantalla, opciones('CBL')).cobol;
+  const conSql = generarProgramaPantalla(pantalla, opciones('SQLCBL')).cobol;
+
+  it('cada opción deja el modo, lee el registro, muestra el detalle y limpia el modo', () => {
+    expect(nativo).toContain('77 MODO-WS               PIC X(1).');
+    for (const [n, modo] of [['2', 'M'], ['5', 'C']]) {
+      const p = parrafo(nativo, `OPCION-${n}-S01`);
+      expect(p, n).toMatch(new RegExp(`MOVE "${modo}" TO MODO-WS\\n +MOVE HK01 OF S01-II TO RUT OF R01-II\\n +PERFORM LEER-CLIENTES-R01\\n +IF HAY-REG = "S"\\n +PERFORM MOSTRAR-R01\\n +END-IF\\n +MOVE SPACES TO MODO-WS\\.`));
+    }
+  });
+  it('INTRO en el detalle graba con 2, solo vuelve con 5 y sigue leyendo por la llave si no viene de una opción', () => {
+    const procesar = parrafo(nativo, 'PROCESAR-R01');
+    expect(procesar).toMatch(/EVALUATE MODO-WS\n +WHEN "M"\n +MOVE SPACES TO MENSAJE-WS\n +PERFORM MODIFICAR-CLIENTES-R01\n +IF MENSAJE-WS = SPACES\n +MOVE "Registro modificado\." TO MENSAJE-WS\n +MOVE "S" TO FIN-R01\n +END-IF\n +WHEN "C"\n +MOVE "S" TO FIN-R01\n +WHEN OTHER\n +PERFORM LEER-CLIENTES-R01\n +END-EVALUATE\./);
+    expect(parrafo(conSql, 'PROCESAR-R01')).toContain('PERFORM MODIFICAR-CLIENTES-R01');
+  });
+  it('en consulta se enciende el indicador que protege los campos (DSPATR(PR))', () => {
+    const mostrar = parrafo(nativo, 'MOSTRAR-R01');
+    expect(mostrar).toMatch(/IF MODO-WS = "C"\n +MOVE I-ON {2}TO IN41 OF R01-O-INDIC\n +ELSE\n +MOVE I-OFF TO IN41 OF R01-O-INDIC\n +END-IF/);
+    expect(mostrar.indexOf('IN41')).toBeLessThan(mostrar.indexOf('FORMAT "R01"'));
+    expect(nativo).toContain('COPY DDS-R01-INDIC');
+  });
+
+  describe('con la llave solo para mostrar (como el detalle que arma «Detalle de un archivo…»)', () => {
+    const ddsSalida = DDS.replace('RUT       R        B  4 20', 'RUT       R        O  4 20');
+    const p = parsearDspf(ddsSalida, 'CLIENTED');
+    const nat = generarProgramaPantalla(p, opciones('CBL'));
+    const sq = generarProgramaPantalla(p, opciones('SQLCBL'));
+    it('la opción deja la llave en el archivo y el detalle no la lee de la pantalla', () => {
+      expect(parrafo(nat.cobol, 'OPCION-2-S01')).toMatch(/MOVE "M" TO MODO-WS\n +MOVE HK01 OF S01-II TO RUT OF REG-CLIENTES\n +PERFORM LEER-CLIENTES-R01/);
+      expect(parrafo(sq.cobol, 'OPCION-5-S01')).toMatch(/MOVE "C" TO MODO-WS\n +MOVE HK01 OF S01-II TO RUT-CLIENTES\n +PERFORM LEER-CLIENTES-R01/);
+      const leer = parrafo(nat.cobol, 'LEER-CLIENTES-R01');
+      expect(leer).not.toContain('OF R01-II');
+      expect(leer).toContain('La llave ya viene cargada por la opcion del subfile.');
+      expect(leer).toContain('MOVE RUT OF REG-CLIENTES TO RUT OF R01-OO');
+      expect(parrafo(sq.cobol, 'LEER-CLIENTES-R01')).not.toContain('OF R01-II');
+      expect(parrafo(nat.cobol, 'PROCESAR-R01')).toMatch(/WHEN OTHER\n +CONTINUE/);
+    });
+    it('no avisa que falta algo y ninguna línea pasa de la columna 72', () => {
+      expect(nat.advertencias).toEqual([]);
+      for (const l of [...nat.cobol.split('\n'), ...sq.cobol.split('\n')]) expect(l.length, l).toBeLessThanOrEqual(72);
+    });
+  });
+
+  it('sin un formato con los campos del archivo avisa y deja 2 y 5 para completar', () => {
+    const sinDetalle = parsearDspf(DDS.replace(/     A          R R01[\s\S]*?(?=     A          R AYUDA)/, ''), 'X');
+    const r = generarProgramaPantalla(sinDetalle, opciones('CBL'));
+    expect(r.advertencias.join(' ')).toMatch(/S01: no hay un formato con los campos de CLIENTES .*Detalle de un archivo/);
+    expect(parrafo(r.cobol, 'OPCION-2-S01')).toContain('CONTINUE.');
+    expect(r.cobol).not.toContain('MODO-WS');
+  });
+  it('sin un indicador de protección avisa que en 5 los campos se pueden escribir', () => {
+    const sinPr = generarProgramaPantalla(parsearDspf(DDS.replace(/.*DSPATR\(PR\).*\n/, ''), 'X'), opciones('CBL'));
+    expect(sinPr.advertencias.join(' ')).toMatch(/R01: no tiene campos protegidos con DSPATR\(PR\)/);
+    expect(parrafo(sinPr.cobol, 'MOSTRAR-R01')).not.toContain('MODO-WS');
+  });
+});
+
+describe('programa desde una pantalla: línea de mensajes en un registro aparte', () => {
+  const conMsg = parsearDspf(
+    DDS.replace(
+      '     A          R P01                       OVERLAY',
+      ['     A          R MSG                       OVERLAY', '     A            MENSAJE       70A  O 22  2', '     A          R P01                       OVERLAY'].join('\n'),
+    ),
+    'X',
+  );
+  const { cobol } = generarProgramaPantalla(conMsg, opciones('CBL'));
+  it('el mensaje va al campo de MSG antes de escribirlo y se limpia una vez', () => {
+    const mostrar = parrafo(cobol, 'MOSTRAR-C01');
+    expect(mostrar).toMatch(/MOVE MENSAJE-WS TO MENSAJE OF MSG-OO\n +MOVE SPACES {5}TO MENSAJE-WS/);
+    expect(mostrar.indexOf('MOVE MENSAJE-WS')).toBeLessThan(mostrar.indexOf('PERFORM ESCRIBIR-MSG'));
+    expect(parrafo(cobol, 'ESCRIBIR-MSG')).toContain('FORMAT "MSG"');
+    expect(cobol).not.toContain('FIN-MSG');
   });
 });

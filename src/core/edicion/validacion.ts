@@ -7,7 +7,7 @@
  * ser un descuido (elementos superpuestos, textos que se salen).
  */
 
-import type { Campo, IndicadorCond, Keyword, PantallaDSPF, Registro } from '../modelo/pantalla';
+import type { Campo, Elemento, IndicadorCond, Keyword, PantallaDSPF, Registro } from '../modelo/pantalla';
 import { cajasElementos, dimensionElemento, marcoDe, type Caja } from '../render/geometria';
 import { ventanaDe } from '../render/lienzo';
 import { NOMBRE_AYUDA, TECLAS_BASICAS, formatoDeAyuda, teclasBasicasNoCF, textoDeTecla } from './operaciones';
@@ -53,6 +53,35 @@ function validarNombre(nombre: string, que: string): string | null {
 
 function indicadoresDeMas(inds: IndicadorCond[], alternativas?: IndicadorCond[][]): boolean {
   return inds.length > MAX_INDICADORES || (alternativas ?? []).some((g) => g.length > MAX_INDICADORES);
+}
+
+/** Atributos de DSPATR que solo valen en un campo con entrada (I o B). */
+const ATRIBUTOS_DE_ENTRADA = ['PR', 'MDT', 'OID', 'SP'];
+
+/**
+ * DSPATR(PR), MDT, OID y SP en un campo solo de salida (o en un texto) no compilan: el listado trae
+ * CPD7552 y el objeto no se crea. Se marca aquí para no descubrirlo al compilar en el AS400.
+ */
+function validarAtributosDeEntrada(el: Elemento, donde: string, b: { regId: string; elId: string }, salida: Problema[]): void {
+  if (el.tipo === 'campo' && (el.uso === 'entrada' || el.uso === 'ambos')) return;
+  const encontrados = new Set<string>();
+  for (const k of el.keywords) {
+    // DSPATR(&campo) toma el atributo de un campo de programa: no se puede revisar aquí.
+    if (k.nombre !== 'DSPATR' || k.parametros.trim().startsWith('&')) continue;
+    for (const atributo of k.parametros.trim().toUpperCase().split(/[\s()]+/)) {
+      if (ATRIBUTOS_DE_ENTRADA.includes(atributo)) encontrados.add(atributo);
+    }
+  }
+  for (const atributo of encontrados) {
+    salida.push({
+      nivel: 'error',
+      mensaje:
+        `${donde}: DSPATR(${atributo}) solo vale en un campo con entrada (I o B) y este es ` +
+        `${el.tipo === 'campo' ? 'solo de salida' : 'un texto'} (CPD7552). ` +
+        `Cámbiele el uso a entrada y salida, o quite el atributo.`,
+      ...b,
+    });
+  }
 }
 
 /**
@@ -284,6 +313,7 @@ function validarRegistro(p: PantallaDSPF, r: Registro, salida: Problema[]): void
     }
     validarKeywords(el.keywords, `${donde}, ${etiqueta(el)}`, b, salida);
     validarAtributosRepetidos(el.keywords, `${donde}, ${etiqueta(el)}`, b, salida);
+    validarAtributosDeEntrada(el, `${donde}, ${etiqueta(el)}`, b, salida);
     if (el.tipo === 'campo') validarCntfld(el, r, marco, donde, b, salida);
 
     if (el.tipo === 'constante') {

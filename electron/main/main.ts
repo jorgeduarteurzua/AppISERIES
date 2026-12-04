@@ -10,6 +10,7 @@ import { CODIFICACION_FUENTES, archivosValidos, escribirFuenteConCopia } from '.
 import { abrirSesionBasicFtp } from './as400/clienteFtp';
 import { AlmacenConexion } from './as400/configuracion';
 import { registrarIpcAs400 } from './as400/ipc';
+import { AlmacenRelaciones, registrarIpcRelaciones } from './relaciones';
 
 // main se compila a CommonJS (.cjs), por lo que __dirname está disponible de
 // forma nativa. No se usa import.meta.url (que solo existe en ESM).
@@ -144,6 +145,8 @@ async function leerFuente(ruta: string, codificacion: string): Promise<string> {
 }
 
 function registrarIpc(): void {
+  // Relaciones entre archivos: un catálogo para toda la aplicación, en los datos del usuario.
+  registrarIpcRelaciones(ipcMain, new AlmacenRelaciones(join(app.getPath('userData'), 'relaciones.json')));
   // Conexión al AS400: la contraseña se cifra con el sistema (DPAPI en Windows).
   registrarIpcAs400(
     ipcMain,
