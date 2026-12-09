@@ -15,6 +15,8 @@ interface Guion {
   listado?: string;
   /** Listado que ya había antes de compilar (si falta, antes no hay ninguno). */
   listadoAntes?: string;
+  /** Spool QPJOBLOG (DSPJOBLOG OUTPUT(*PRINT)); si falta, ese spool no se puede bajar. */
+  registro?: string;
   /** Lo que imprime DSPDBR (archivos que dependen del que se quiere borrar). */
   dependencias?: string;
   /** Texto que devuelve cada comando de lista (NLST, LIST). Si falta, el comando falla. */
@@ -44,6 +46,8 @@ function crear(guion: Guion = {}) {
       if (guion.miembros) throw new Error(`426 Member ${mbr} not found.`);
       const compilo = comandos.some((c) => /^RCMD (CRT|RUNSQLSTM)/.test(c) && !c.startsWith('RCMD CRTPF FILE(QTEMP') && !c.startsWith('RCMD CRTSRCPF'));
       // Solo el listado del compilador tiene un antes y un después.
+      const ultimaCopia = [...comandos].reverse().find((c) => c.startsWith('RCMD CPYSPLF'));
+      if (guion.registro !== undefined && ultimaCopia?.includes('FILE(QPJOBLOG)')) return Buffer.from(guion.registro, 'latin1');
       const dspdbr = comandos.some((c) => c.startsWith('RCMD DSPDBR'));
       const texto = dspdbr && guion.dependencias !== undefined ? guion.dependencias : compilo || !ruta.includes('APPLISTADO') ? guion.listado : guion.listadoAntes;
       if (texto === undefined) throw new Error('sin listado');
@@ -258,6 +262,33 @@ describe('ejecutarEnvio', () => {
     expect(r.ok).toBe(false);
     expect(r.listado).toBeNull();
     expect(r.pasos.some((p) => p.nombre === 'Listado del compilador' && p.aviso)).toBe(true);
+  });
+
+  it('si el compilador no deja listado, muestra los mensajes del registro del trabajo y por qué falló el spool', async () => {
+    const registro = [
+      ' *NONE      Solicitud          05/11/26  10:21:50,000  QCMD       QSYS   0001',
+      '                                     Mensaje . . . . :   -CRTSQLCBL PGM(MIOBJ/CLIENTEP)',
+      ' SQL0204    Diagnóstico   30   05/11/26  10:21:51,000  QSQCRT     QSYS   *STMT',
+      '                                     Mensaje . . . . :   TABLA1 de tipo *FILE no encontrado.',
+      ' LBL9001    Escape        40   05/11/26  10:21:52,000  QLNCCPB    QSYS   *STMT',
+      '                                     Mensaje . . . . :   El programa no se ha creado.',
+    ].join('\r\n');
+    const f = crear({
+      respuestas: [
+        [/CRTSQLCBL/, { codigo: 550, mensaje: 'falló' }],
+        [/CPYSPLF FILE\(QSYSPRT\)/, { codigo: 550, mensaje: 'CPF3303 Archivo no encontrado' }],
+      ],
+      registro,
+    });
+    const r = await ejecutarEnvio(f.abrir, cred, peticion());
+    expect(r.ok).toBe(false);
+    expect(r.listado).toBeNull();
+    expect(f.comandos).toContain('RCMD DSPJOBLOG OUTPUT(*PRINT)');
+    expect(r.mensajesTrabajo?.map((m) => m.id)).toEqual(['*NONE', 'SQL0204', 'LBL9001']);
+    const paso = r.pasos.find((p) => p.nombre === 'Listado del compilador');
+    expect(paso?.aviso).toBe(true);
+    expect(paso?.mensaje).toContain('CPF3303');
+    expect(paso?.mensaje).toContain('registro del trabajo');
   });
 
   it('compilar bien aunque no se pueda cambiar el tipo del miembro', async () => {

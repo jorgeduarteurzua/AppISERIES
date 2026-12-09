@@ -3,7 +3,7 @@
  * cuántas veces se usó cada una y cuándo, para ofrecer primero las que más se usan.
  * Son funciones puras: la fecha se recibe como texto ISO.
  */
-import { MAX_FILTROS, MAX_LARGO_VALOR, OPERADORES_FILTRO, RE_NOMBRE_ARCHIVO, crearRelacion, idRelacion } from './modelo';
+import { LECTURAS, MAX_FILTROS, MAX_LARGO_VALOR, OPERADORES_FILTRO, RE_NOMBRE_ARCHIVO, crearRelacion, idRelacion } from './modelo';
 import type { FiltroRelacion, ParCampos, Relacion } from './modelo';
 
 export interface RelacionGuardada extends Relacion {
@@ -54,7 +54,7 @@ export function normalizarCatalogoRelaciones(valor: unknown): CatalogoRelaciones
       }
     }
     if (pares.length === 0) continue;
-    const rel = crearRelacion(x.origen, x.destino, pares, 'usuario', filtrosLeidos(x.filtros));
+    const rel = crearRelacion(x.origen, x.destino, pares, 'usuario', filtrosLeidos(x.filtros), LECTURAS.find((l) => l === x.lectura));
     const g: RelacionGuardada = {
       ...rel,
       usos: Number.isInteger(x.usos) && (x.usos as number) >= 0 ? (x.usos as number) : 0,
@@ -69,10 +69,15 @@ export function normalizarCatalogoRelaciones(valor: unknown): CatalogoRelaciones
 
 /** Guarda una relación. Si ya estaba (mismos archivos y pares) conserva su uso. */
 export function guardarRelacion(cat: CatalogoRelaciones, rel: Relacion, ahora: string): CatalogoRelaciones {
-  const nueva = crearRelacion(rel.origen, rel.destino, rel.pares, 'usuario', rel.filtros ?? []);
+  const nueva = crearRelacion(rel.origen, rel.destino, rel.pares, 'usuario', rel.filtros ?? [], rel.lectura);
   if (nueva.pares.length === 0) throw new Error('La relación no tiene campos.');
   const existente = cat.relaciones.find((r) => r.id === nueva.id);
-  if (existente) return cat;
+  if (existente) {
+    // El id no depende de la lectura: guardar de nuevo con otra lectura la actualiza.
+    if (existente.lectura === nueva.lectura) return cat;
+    const { lectura: _anterior, ...sinLectura } = existente;
+    return { ...cat, relaciones: cat.relaciones.map((r) => (r.id === nueva.id ? { ...sinLectura, ...(nueva.lectura ? { lectura: nueva.lectura } : {}) } : r)) };
+  }
   if (cat.relaciones.length >= MAX_RELACIONES) throw new Error(`Hay ${MAX_RELACIONES} relaciones guardadas: borre alguna antes de agregar otra.`);
   return { ...cat, relaciones: [...cat.relaciones, { ...nueva, usos: 0, creada: ahora, ultimoUso: null }] };
 }

@@ -3,6 +3,7 @@ import { comandosCompilacion, seBorraAntesDeCrear } from '@core/as400/comandos';
 import { TIPOS_FUENTE } from '@core/as400/tipos';
 import type { DestinoGuardado, PeticionEnvio, ResultadoEnvio, TipoFuente } from '@core/as400/tipos';
 import { normalizarNombre, validarPeticion } from '@core/as400/validacion';
+import { revisarProgramaYPantalla } from '@core/as400/coherencia';
 import { conexionLista, useAs400 } from '../estado/as400';
 import { extensionFuente, guardarFuentesLocal } from '../estado/guardadoLocal';
 import type { FuenteEnvio } from '../estado/as400';
@@ -79,6 +80,14 @@ function Formulario({ fuentes }: { fuentes: FuenteEnvio[] }) {
   const incluidas = filas.filter((f) => f.incluido).sort((a, b) => Number(a.tipo === 'LF') - Number(b.tipo === 'LF'));
   const hayArchivos = incluidas.some((f) => seBorraAntesDeCrear(f.tipo));
   const soloArchivos = hayArchivos && incluidas.every((f) => seBorraAntesDeCrear(f.tipo));
+  /** Un programa y la pantalla que usa, de versiones distintas: el compilador daría LBL1326. */
+  const desfases = incluidas
+    .filter((f) => /CBL/.test(f.tipo))
+    .flatMap((prog) =>
+      incluidas
+        .filter((d) => d.tipo === 'DSPF')
+        .flatMap((d) => revisarProgramaYPantalla(prog.texto, normalizarNombre(d.miembro), d.texto).map((x) => `: ${x.mensaje}`)),
+    );
 
   const enviar = async () => {
     setError(null);
@@ -94,6 +103,15 @@ function Formulario({ fuentes }: { fuentes: FuenteEnvio[] }) {
     const problemas = incluidas.flatMap((f) => validarPeticion(peticionDe(f)).map((p) => `${f.miembro || f.etiqueta}: ${p}`));
     if (problemas.length > 0) {
       setError(problemas.join('\n'));
+      return;
+    }
+    if (
+      desfases.length > 0 &&
+      !window.confirm(
+        `El programa no corresponde a la pantalla que se envía (${desfases.length} diferencias; por ejemplo: ${desfases[0]}). ` +
+          'Lo más probable es que uno de los dos sea de una generación anterior: genere el CRUD de nuevo. ¿Enviar de todos modos?',
+      )
+    ) {
       return;
     }
     if (compilar && reemplazar && incluidas.some((f) => f.tipo === 'PF')) {
@@ -167,6 +185,19 @@ function Formulario({ fuentes }: { fuentes: FuenteEnvio[] }) {
             Configurarla
           </button>
         </p>
+      )}
+      {desfases.length > 0 && (
+        <details className="form-error" aria-label="Programa y pantalla no corresponden" open>
+          <summary>
+            El programa no corresponde a la pantalla ({desfases.length} {desfases.length === 1 ? 'diferencia' : 'diferencias'}): no va a compilar. Genere el
+            CRUD de nuevo.
+          </summary>
+          <ul className="lista-compacta">
+            {desfases.slice(0, 12).map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+        </details>
       )}
 
       <div className="as400-filas">
@@ -307,6 +338,19 @@ function Formulario({ fuentes }: { fuentes: FuenteEnvio[] }) {
               <details open={!r.ok}>
                 <summary>Listado del compilador</summary>
                 <pre className="as400-listado">{r.listado}</pre>
+              </details>
+            )}
+            {r.mensajesTrabajo && r.mensajesTrabajo.length > 0 && (
+              <details open aria-label="Mensajes del registro del trabajo">
+                <summary>Mensajes del registro del trabajo ({r.mensajesTrabajo.length})</summary>
+                <ul className="lista-compacta as400-mensajes-trabajo">
+                  {r.mensajesTrabajo.map((m, i) => (
+                    <li key={`${m.id}-${i}`} className={m.nivel === 'error' ? 'paso-error' : m.nivel === 'aviso' ? 'paso-aviso' : undefined}>
+                      <strong>{m.id === '*NONE' ? 'Comando' : m.id}</strong>
+                      {m.id !== '*NONE' && <span className="tenue"> ({m.tipo}, gravedad {m.gravedad})</span>}: {m.texto || '(sin texto)'}
+                    </li>
+                  ))}
+                </ul>
               </details>
             )}
           </section>

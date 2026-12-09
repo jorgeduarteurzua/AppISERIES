@@ -6,10 +6,10 @@ import { esNombreValido, validarConexion } from '../../../src/core/as400/validac
 
 /** Cifrado de la contraseña. En la aplicación lo da `safeStorage` de Electron. */
 export interface Cifrador {
-  disponible(): boolean;
+  disponible(): Promise<boolean>;
   /** Devuelve el texto cifrado en base64. */
-  cifrar(texto: string): string;
-  descifrar(base64: string): string;
+  cifrar(texto: string): Promise<string>;
+  descifrar(base64: string): Promise<string>;
 }
 
 interface ArchivoConfig {
@@ -86,7 +86,7 @@ export class AlmacenConexion {
       seguro: c.seguro,
       tienePassword: this.passwordSesion !== null || c.passwordCifrada !== undefined,
       passwordSoloSesion: this.passwordSesion !== null && c.passwordCifrada === undefined,
-      cifradoDisponible: this.cifrador.disponible(),
+      cifradoDisponible: await this.cifrador.disponible(),
       destino: c.destino,
     };
   }
@@ -101,8 +101,8 @@ export class AlmacenConexion {
     this.config.usuario = entrada.usuario.trim();
     this.config.seguro = entrada.seguro === true;
     if (entrada.password !== undefined && entrada.password !== '') {
-      if (this.cifrador.disponible()) {
-        this.config.passwordCifrada = this.cifrador.cifrar(entrada.password);
+      if (await this.cifrador.disponible()) {
+        this.config.passwordCifrada = await this.cifrador.cifrar(entrada.password);
         this.passwordSesion = null;
       } else {
         this.config.passwordCifrada = undefined;
@@ -139,7 +139,7 @@ export class AlmacenConexion {
     let password = this.passwordSesion;
     if (password === null && c.passwordCifrada !== undefined) {
       try {
-        password = this.cifrador.descifrar(c.passwordCifrada);
+        password = await this.cifrador.descifrar(c.passwordCifrada);
       } catch {
         throw new Error('No se pudo leer la contraseña guardada. Escríbela de nuevo.');
       }

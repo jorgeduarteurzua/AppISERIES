@@ -18,7 +18,7 @@ const mensajeDe = (e: unknown): string => (e instanceof Error ? e.message : Stri
 
 /**
  * Las relaciones entre los archivos elegidos, dibujadas: una caja por archivo y una línea por pareja.
- * Se pueden unir más campos (clic en uno y en otro), agregar filtros, invertir la dirección y guardar la
+ * Se pueden unir más campos (clic en uno y en otro), agregar filtros, elegir el archivo padre y si se lee un registro o varios, y guardar la
  * relación en el catálogo de la aplicación.
  */
 export function DialogoRelaciones({ archivos, onCerrar }: { archivos: string[]; onCerrar: () => void }) {
@@ -191,7 +191,8 @@ export function DialogoRelaciones({ archivos, onCerrar }: { archivos: string[]; 
                 alQuitarPar={(i) => editar((r) => quitarPar(r, i))}
                 alAgregarFiltro={(f: FiltroRelacion) => editar((r) => agregarFiltro(r, f))}
                 alQuitarFiltro={(i) => editar((r) => quitarFiltro(r, i))}
-                alInvertir={() => editar((r) => conCambios(invertirRelacion(r), { fuente: 'usuario' }))}
+                alCambiarPadre={() => editar((r) => conCambios(invertirRelacion(r), { fuente: 'usuario' }))}
+                alCambiarLectura={(lectura) => editar((r) => conCambios(r, { lectura, fuente: 'usuario' }))}
                 alGuardar={() => void guardar()}
                 alQuitarGuardada={() => void quitarGuardada()}
                 alDescartar={() => {

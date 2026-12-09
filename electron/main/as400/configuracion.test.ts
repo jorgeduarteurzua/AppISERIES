@@ -7,11 +7,11 @@ import type { Cifrador } from './configuracion';
 
 /** Cifrador de prueba: invierte el texto y lo pasa a base64. */
 const cifradorFalso: Cifrador = {
-  disponible: () => true,
-  cifrar: (t) => Buffer.from([...t].reverse().join('')).toString('base64'),
-  descifrar: (b) => [...Buffer.from(b, 'base64').toString()].reverse().join(''),
+  disponible: async () => true,
+  cifrar: async (t) => Buffer.from([...t].reverse().join('')).toString('base64'),
+  descifrar: async (b) => [...Buffer.from(b, 'base64').toString()].reverse().join(''),
 };
-const sinCifrado: Cifrador = { ...cifradorFalso, disponible: () => false };
+const sinCifrado: Cifrador = { ...cifradorFalso, disponible: async () => false };
 
 const conexion = { host: '10.0.0.5', puerto: 21, usuario: 'JDUARTE', seguro: false };
 

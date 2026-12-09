@@ -84,6 +84,27 @@ function validarAtributosDeEntrada(el: Elemento, donde: string, b: { regId: stri
   }
 }
 
+/** Tipos con los que EDTCDE y EDTWRD compilan: Y (numérico editado) o en blanco (pasa a Y). */
+const TIPOS_CON_EDICION = ['Y', ''];
+
+/**
+ * EDTCDE y EDTWRD solo valen en un campo de tipo Y o con el tipo en blanco: con S, P, A u otro el listado trae
+ * CPD7554 («keyword no válida para el tipo de dato») y la pantalla no se crea. Un campo con REFFLD hereda la
+ * edición del archivo, así que no se revisa.
+ */
+function validarEdicion(el: Elemento, donde: string, b: { regId: string; elId: string }, salida: Problema[]): void {
+  if (el.tipo !== 'campo' || el.referencia) return;
+  for (const k of el.keywords) {
+    if (k.nombre !== 'EDTCDE' && k.nombre !== 'EDTWRD') continue;
+    if (TIPOS_CON_EDICION.includes(el.tipoDato)) continue;
+    salida.push({
+      nivel: 'error',
+      mensaje: `${donde}: ${k.nombre} solo vale en un campo de tipo Y (numérico editado) y este es de tipo ${el.tipoDato} (CPD7554). Cámbiele el tipo a Y o quite ${k.nombre}.`,
+      ...b,
+    });
+  }
+}
+
 /**
  * Un mismo atributo DSPATR solo se puede indicar una vez por campo, aunque sea
  * con indicadores distintos: para «40 o 41» hay que usar una condición con OR
@@ -314,6 +335,7 @@ function validarRegistro(p: PantallaDSPF, r: Registro, salida: Problema[]): void
     validarKeywords(el.keywords, `${donde}, ${etiqueta(el)}`, b, salida);
     validarAtributosRepetidos(el.keywords, `${donde}, ${etiqueta(el)}`, b, salida);
     validarAtributosDeEntrada(el, `${donde}, ${etiqueta(el)}`, b, salida);
+    validarEdicion(el, `${donde}, ${etiqueta(el)}`, b, salida);
     if (el.tipo === 'campo') validarCntfld(el, r, marco, donde, b, salida);
 
     if (el.tipo === 'constante') {

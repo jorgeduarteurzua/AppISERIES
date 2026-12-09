@@ -4,6 +4,8 @@ import type { PeticionTraer, ResultadoListado, ResultadoTraer } from '../../src/
 import type { RespuestaConexion } from '../main/as400/ipc';
 import type { CatalogoRelaciones } from '../../src/core/relaciones/guardadas';
 import type { RespuestaRelaciones } from '../main/relaciones';
+import type { CatalogoGeneraciones } from '../../src/core/generador/generaciones';
+import type { RespuestaGeneraciones } from '../main/generaciones';
 
 /**
  * Puente seguro entre el renderer (React) y el proceso principal.
@@ -34,6 +36,9 @@ const api = {
     return () => ipcRenderer.removeListener('fs:carpetaCambio', oyente);
   },
 
+  /** Manda un fuente a la papelera de Windows (solo uno que la aplicación abrió o listó). */
+  eliminarFuente: (ruta: string): Promise<boolean> => ipcRenderer.invoke('fs:eliminarFuente', ruta),
+
   /** Versión de la aplicación. */
   version: (): Promise<string> => ipcRenderer.invoke('app:version'),
 
@@ -57,6 +62,12 @@ const api = {
    */
   escribirFuente: (ruta: string, texto: string, codificacion?: string): Promise<string | null> =>
     ipcRenderer.invoke('fs:escribirFuente', ruta, texto, codificacion),
+
+  /** Cómo se generó cada programa nuevo (archivos, modos y relaciones). */
+  generaciones: {
+    leer: (): Promise<RespuestaGeneraciones> => ipcRenderer.invoke('generaciones:leer'),
+    guardar: (catalogo: CatalogoGeneraciones): Promise<RespuestaGeneraciones> => ipcRenderer.invoke('generaciones:guardar', catalogo),
+  },
 
   /** Relaciones entre archivos guardadas (un catálogo para toda la aplicación). */
   relaciones: {

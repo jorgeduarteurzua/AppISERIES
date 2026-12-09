@@ -15,6 +15,7 @@ import type { CampoDeArchivo, ResolverArchivo } from '../edicion/camposDeArchivo
 import type { Campo, IndicadorCond, Keyword, PantallaDSPF, Registro } from '../modelo/pantalla';
 import { parametroDe } from '../tablas/modelo';
 import { TECLAS_BASICAS, formatoDeAyuda } from '../edicion/operaciones';
+import { visoresDe } from '../edicion/visorTextoLargo';
 import { RE_NOMBRE, areaA, areaB, comentario, envolver, parrafo, picDe, startPorLlave } from './cobolFormato';
 
 export type TipoProgramaPantalla = 'CBL' | 'CBLLE' | 'SQLCBL' | 'SQLCBLLE';
@@ -63,7 +64,14 @@ function indicadoresDe(r: Registro): number[] {
     for (const g of a ?? []) for (const i of g) n.add(i.numero);
   };
   agregar(r.indicadores, r.alternativas);
-  for (const k of r.keywords) agregar(k.indicadores, k.alternativas);
+  for (const k of r.keywords) {
+    agregar(k.indicadores, k.alternativas);
+    // AvPág y RePág devuelven su indicador en el área de indicadores de entrada.
+    if (k.nombre === 'ROLLUP' || k.nombre === 'ROLLDOWN') {
+      const n = Number(k.parametros.trim());
+      if (Number.isInteger(n) && n > 0) agregar([{ numero: n, negado: false }]);
+    }
+  }
   for (const e of r.elementos) {
     agregar(e.indicadores, e.alternativas);
     if (e.tipo === 'campo') for (const k of e.keywords) agregar(k.indicadores, k.alternativas);
@@ -82,8 +90,15 @@ interface UsoArchivo {
   archivo: string;
   registro: Registro;
   /** Campo de la pantalla y el campo del archivo del que viene. */
-  campos: Array<{ pantalla: Campo; archivo: CampoDeArchivo }>;
+  campos: Array<{ pantalla: Campo; archivo: CampoDeArchivo; /** Formato de la página, si el detalle tiene varias. */ formato?: string }>;
   llaves: CampoDeArchivo[];
+}
+
+/** Indicador de respuesta de ROLLUP/ROLLDOWN de un formato (AvPág, RePág), o null. */
+function indicadorDeRoll(r: Registro, nombre: 'ROLLUP' | 'ROLLDOWN'): number | null {
+  const k = r.keywords.find((x) => x.nombre === nombre);
+  const n = k ? Number(k.parametros.trim()) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPantalla): ResultadoProgramaPantalla {
@@ -101,7 +116,40 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
   if (!indara) adv.push('La pantalla no tiene INDARA: el programa no maneja indicadores. Se recomienda agregar INDARA a la pantalla.');
 
   // La ayuda de teclas (AYUDA) no es un formato del flujo: la muestra F1.
-  const formatos = p.registros.filter((r) => r.clase !== 'subfile' && r !== ayuda);
+  // Los visores de texto largo tampoco: los muestra la opción 7 (8, 9) del subfile de su archivo.
+  const visores = visoresDe(p);
+  const esVisor = (r: Registro) => visores.some((v) => v.control === r);
+  // Un detalle de varias páginas son formatos seguidos: la primera (con ROLLUP) y las siguientes (con ROLLDOWN).
+  // Solo la primera es un formato del flujo: el programa pasa de una página a otra con AvPág y RePág.
+  const paginasDe = new Map<Registro, Registro[]>();
+  const paginaSiguiente = new Set<Registro>();
+  p.registros.forEach((r, i) => {
+    if (r.clase !== 'normal' || indicadorDeRoll(r, 'ROLLUP') === null || indicadorDeRoll(r, 'ROLLDOWN') !== null) return;
+    if (!indara) {
+      adv.push(`${r.nombre}: tiene ROLLUP (AvPag) pero la pantalla no tiene INDARA: el programa no puede saber qué página pidió el usuario; las páginas quedan como formatos aparte.`);
+      return;
+    }
+    const cadena = [r];
+    for (let j = i + 1; j < p.registros.length; j++) {
+      const sig = p.registros[j];
+      if (cadena[cadena.length - 1] === sig || indicadorDeRoll(cadena[cadena.length - 1], 'ROLLUP') === null) break;
+      if (sig.clase !== 'normal' || indicadorDeRoll(sig, 'ROLLDOWN') === null) {
+        adv.push(`${r.nombre}: tiene ROLLUP pero ${sig.nombre} (el formato que sigue) no tiene ROLLDOWN: las páginas deben estar seguidas.`);
+        break;
+      }
+      cadena.push(sig);
+    }
+    if (cadena.length > 1) {
+      paginasDe.set(r, cadena);
+      cadena.slice(1).forEach((x) => paginaSiguiente.add(x));
+    }
+  });
+  const formatos = p.registros.filter((r) => r.clase !== 'subfile' && r !== ayuda && !esVisor(r) && !paginaSiguiente.has(r));
+  /** Opciones de un subfile: 2, 4 y 5, y 7, 8 y 9 para los textos largos de su archivo. */
+  const opcionesDe = (u: UsoArchivo | undefined): Array<{ valor: string; texto: string; visor?: (typeof visores)[number] }> => [
+    ...OPCIONES,
+    ...(u ? visores.filter((v) => v.archivo === u.archivo && datosVisores.some((d) => d.visor === v)) : []).slice(0, 3).map((v, i) => ({ valor: String(7 + i), texto: `Ver ${v.campo}`, visor: v })),
+  ];
   const inicial = formatos.find((r) => r.nombre.toUpperCase() === op.formatoInicial.toUpperCase());
   if (!inicial) throw new Error(`El formato ${op.formatoInicial} no está en la pantalla (debe ser un formato normal o el control de un subfile).`);
   const sflDe = (c: Registro): Registro | null =>
@@ -147,6 +195,22 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
   const usoDe = (r: Registro) => usos.filter((u) => u.registro === r);
   const tablaSql = (a: string) => (op.bibliotecaDatos?.trim() ? `${op.bibliotecaDatos.trim().toUpperCase()}/${a}` : a);
   const hv = (c: CampoDeArchivo, a: string) => `${c.nombre}-${a}`.slice(0, 30);
+  /** Los usos de un formato; en un detalle de varias páginas, con los campos de todas (cada uno con su formato). */
+  const usosConPaginas = (r: Registro): UsoArchivo[] => {
+    const cadena = paginasDe.get(r);
+    return usoDe(r).map((u) =>
+      cadena
+        ? {
+            ...u,
+            campos: cadena.flatMap((pg) =>
+              usoDe(pg)
+                .filter((x) => x.archivo === u.archivo)
+                .flatMap((x) => x.campos.map((c) => ({ ...c, formato: pg.nombre }))),
+            ),
+          }
+        : u,
+    );
+  };
 
   // --- Detalle de las opciones 2 (modificar) y 5 (consultar) de un subfile ---
   const todasLasLlaves = (u: UsoArchivo) => u.llaves.every((k) => u.campos.some((c) => c.archivo.nombre === k.nombre));
@@ -177,6 +241,18 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     }
     return null;
   };
+
+  // Largo de cada texto largo (el del campo en el archivo) y de cada línea del visor.
+  const datosVisores = visores.flatMap((v) => {
+    const tabla = op.resolverArchivo?.(v.archivo) ?? null;
+    const campo = tabla ? camposDelArchivo(tabla, op.resolverArchivo).find((c) => c.nombre === v.campo) : undefined;
+    const linea = camposDe(v.subfile)[0];
+    if (!campo || !linea) {
+      adv.push(`${v.control.nombre}: muestra ${v.campo} de ${v.archivo}, que no está abierto en Tablas (o no tiene ese campo): no se genera.`);
+      return [];
+    }
+    return [{ visor: v, longitud: campo.longitud, ancho: linea.longitud, linea: linea.nombre }];
+  });
 
   const teclas = [...p.teclasFuncion].sort((a, b) => a.numero - b.numero);
   const hayTecla = (n: number) => teclas.some((t) => t.numero === n);
@@ -236,7 +312,17 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     areaA('77 HAY-REG               PIC X(1).'),
     ...(p.registros.some((r) => r.clase === 'subfile' && camposDe(r).some(esOpcion)) ? [areaA('77 HAY-OPC               PIC X(1).')] : []),
     ...(detallesDeOpciones.size > 0 ? [areaA('77 MODO-WS               PIC X(1).')] : []),
+    ...(paginasDe.size > 0 ? [areaA('77 PAGINA-WS             PIC 9 VALUE 1.'), areaA('77 PAG-TECLA-WS          PIC X(1).')] : []),
     areaA('77 MENSAJE-WS            PIC X(78).'),
+    ...(datosVisores.length > 0
+      ? [
+          areaA('77 TL-LARGO              PIC 9(5).'),
+          areaA('77 TL-I                  PIC 9(5).'),
+          areaA('77 FIN-VER               PIC X(1).'),
+          // Múltiplo del largo de la línea: la última línea se mueve entera, con blancos al final.
+          areaA(`77 TL-TEXTO              PIC X(${Math.max(...datosVisores.map((v) => Math.ceil(v.longitud / v.ancho) * v.ancho))}).`),
+        ]
+      : []),
     areaA('77 I-ON                  PIC 1 VALUE B"1".'),
     areaA('77 I-OFF                 PIC 1 VALUE B"0".'),
     ...formatos.filter((r) => !soloEscritura(r)).map((r) => areaA(`77 ${`FIN-${r.nombre}`.padEnd(21)} PIC X(1).`)),
@@ -372,8 +458,14 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
             areaB('END-IF', 1),
           ]
         : [];
+    const cadena = sfl ? undefined : paginasDe.get(r);
     const ramas: string[] = [];
     const rama = (cond: string, ...sentencias: string[]) => ramas.push(areaB(`WHEN ${cond}`, 2), ...sentencias.map((s) => areaB(s, 3)));
+    // AvPág y RePág llegan por su indicador, no como tecla de función: se atienden primero.
+    if (cadena) {
+      rama('PAG-TECLA-WS = "A"', `PERFORM PAGINA-SIGUIENTE-${f}`.slice(0, 41));
+      rama('PAG-TECLA-WS = "R"', `PERFORM PAGINA-ANTERIOR-${f}`.slice(0, 41));
+    }
     if (hayTecla(3)) rama('F3', 'MOVE "S" TO SALIR-WS');
     if (hayTecla(12)) rama('F12', `MOVE "S" TO FIN-${f}`);
     if (hayTecla(1) && ayuda) rama('F1', 'PERFORM MUESTRA-AYUDA');
@@ -387,13 +479,14 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       ...parrafo(`MOSTRAR-${f}`),
       ...(sfl ? [areaB(`PERFORM CARGAR-${sfl.nombre}`)] : []),
       areaB(`MOVE "N" TO FIN-${f}`),
+      ...(cadena ? [areaB('MOVE 1 TO PAGINA-WS')] : []),
       areaB(`PERFORM UNTIL FIN-${f} = "S" OR SALIR-WS = "S"`),
-      ...mensajes(r, msg),
-      ...proteccion(r),
+      ...(cadena ? [] : mensajes(r, msg)),
+      ...(cadena ? [] : proteccion(r)),
       ...escritosAntes(r).map((x) => areaB(`PERFORM ESCRIBIR-${x.nombre}`, 1)),
-      ...escribir(r, 1),
+      ...(cadena ? [areaB(`PERFORM ESCRIBE-PAGINA-${f}`, 1)] : escribir(r, 1)),
       ...escritosDespues(r).map((x) => areaB(`PERFORM ESCRIBIR-${x.nombre}`, 1)),
-      ...leer(r, 1),
+      ...(cadena ? [areaB(`PERFORM LEE-PAGINA-${f}`, 1)] : leer(r, 1)),
       ...(sfl ? posicionDelCursor(r, 1) : []),
       areaB('EVALUATE TRUE', 1),
       ...ramas,
@@ -418,8 +511,9 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       // INTRO en un formato normal: leer los datos por la llave (si la pantalla tiene sus campos).
       const esDetalle = detallesDeOpciones.has(r);
       // En el detalle de las opciones del subfile la llave puede ser de salida: la deja la opción.
-      const leibles = usoDe(r).filter((u) => u.llaves.length > 0 && (llavesEnEntrada(u) || (esDetalle && todasLasLlaves(u))));
-      for (const u of usoDe(r).filter((x) => !leibles.includes(x))) {
+      const usosR = usosConPaginas(r);
+      const leibles = usosR.filter((u) => u.llaves.length > 0 && (llavesEnEntrada(u) || (esDetalle && todasLasLlaves(u))));
+      for (const u of usosR.filter((x) => !leibles.includes(x))) {
         adv.push(`${f}: no tiene como entrada todos los campos de la llave de ${u.archivo} (${u.llaves.map((k) => k.nombre).join(', ') || 'sin llave'}); no se genera su lectura por llave.`);
       }
       const u0 = leibles[0];
@@ -433,6 +527,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
           areaB('WHEN "M"', 1),
           ...(graba
             ? [
+                ...(cadena ? [areaB(`PERFORM GUARDA-PAGINA-${f}`, 2)] : []),
                 areaB('MOVE SPACES TO MENSAJE-WS', 2),
                 areaB(`PERFORM MODIFICAR-${u0.archivo}-${f}`, 2),
                 areaB('IF MENSAJE-WS = SPACES', 2),
@@ -458,9 +553,108 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
         );
       }
       for (const u of leibles) t.push(...accesoPorLlave(u, f));
+      if (cadena) t.push(...parrafosDePaginas(f, cadena, leibles[0]));
     } else {
       t.push(...subfile(r, sfl));
     }
+  }
+
+  /**
+   * Detalle de varias páginas: escribir y leer la página actual, pasar de una a otra con AvPág y RePág, y llevar lo
+   * escrito en la página al archivo (GUARDA-PAGINA) y del archivo a la página (CARGA-PAGINA).
+   */
+  function parrafosDePaginas(f: string, cadena: Registro[], u: UsoArchivo | undefined): string[] {
+    const o: string[] = [];
+    const total = cadena.length;
+    const cierra = (l: string[]): string[] => {
+      l[l.length - 1] += '.';
+      return l;
+    };
+    const indProt = indicadorProteccion(cadena[0]);
+    const ind2 = (n: number) => String(n).padStart(2, '0');
+    // ESCRIBE-PAGINA: el mensaje y la protección (opción 5) en la página que se muestra.
+    const escribe: string[] = [areaB('EVALUATE PAGINA-WS')];
+    cadena.forEach((pg, i) => {
+      const msg = mensajeEn(pg);
+      escribe.push(
+        areaB(`WHEN ${i + 1}`, 1),
+        ...(msg ? [areaB(`MOVE MENSAJE-WS TO ${msg.nombre} OF ${pg.nombre}-OO`, 2)] : []),
+        ...(indProt !== null && conIndicadores(pg)
+          ? [
+              areaB('IF MODO-WS = "C"', 2),
+              areaB(`MOVE I-ON  TO IN${ind2(indProt)} OF ${pg.nombre}-O-INDIC`, 3),
+              areaB('ELSE', 2),
+              areaB(`MOVE I-OFF TO IN${ind2(indProt)} OF ${pg.nombre}-O-INDIC`, 3),
+              areaB('END-IF', 2),
+            ]
+          : []),
+        ...escribir(pg, 2),
+      );
+    });
+    escribe.push(areaB('END-EVALUATE'), areaB('MOVE SPACES TO MENSAJE-WS'));
+    o.push(...parrafo(`ESCRIBE-PAGINA-${f}`), ...cierra(escribe), comentario());
+    // LEE-PAGINA: lee la página y deja en PAG-TECLA-WS si se pidió AvPág ("A") o RePág ("R").
+    const lee: string[] = [areaB('MOVE SPACE TO PAG-TECLA-WS'), areaB('EVALUATE PAGINA-WS')];
+    cadena.forEach((pg, i) => {
+      const sig = indicadorDeRoll(pg, 'ROLLUP');
+      const ant = indicadorDeRoll(pg, 'ROLLDOWN');
+      lee.push(
+        areaB(`WHEN ${i + 1}`, 1),
+        ...leer(pg, 2),
+        ...(sig !== null && i < total - 1
+          ? [areaB(`IF IN${ind2(sig)} OF ${pg.nombre}-I-INDIC = I-ON`, 2), areaB('MOVE "A" TO PAG-TECLA-WS', 3), areaB('END-IF', 2)]
+          : []),
+        ...(ant !== null && i > 0
+          ? [areaB(`IF IN${ind2(ant)} OF ${pg.nombre}-I-INDIC = I-ON`, 2), areaB('MOVE "R" TO PAG-TECLA-WS', 3), areaB('END-IF', 2)]
+          : []),
+      );
+    });
+    lee.push(areaB('END-EVALUATE'));
+    o.push(...parrafo(`LEE-PAGINA-${f}`), comentario(' AvPag y RePag llegan por su indicador (ROLLUP y ROLLDOWN).'), ...cierra(lee), comentario());
+    // GUARDA-PAGINA y CARGA-PAGINA: de la página al archivo y del archivo a la página.
+    const campo = (c: { pantalla: Campo; archivo: CampoDeArchivo; formato?: string }, haciaArchivo: boolean) => {
+      const a = u!.archivo;
+      const archivo = sql ? hv(c.archivo, a) : `${c.archivo.nombre} OF REG-${a}`;
+      return haciaArchivo ? areaB(`MOVE ${c.pantalla.nombre} OF ${c.formato}-II TO ${archivo}`, 2) : areaB(`MOVE ${archivo} TO ${c.pantalla.nombre} OF ${c.formato}-OO`, 2);
+    };
+    const porPagina = (haciaArchivo: boolean): string[] => {
+      const l: string[] = [areaB('EVALUATE PAGINA-WS')];
+      cadena.forEach((pg, i) => {
+        const campos = u ? u.campos.filter((c) => c.formato === pg.nombre && (haciaArchivo ? usoEntrada(c.pantalla) : usoSalida(c.pantalla))) : [];
+        l.push(areaB(`WHEN ${i + 1}`, 1), ...(campos.length > 0 ? campos.map((c) => campo(c, haciaArchivo)) : [areaB('CONTINUE', 2)]));
+      });
+      l.push(areaB('END-EVALUATE'));
+      return l;
+    };
+    o.push(
+      ...parrafo(`GUARDA-PAGINA-${f}`),
+      comentario(' Lo escrito en la pagina actual pasa a los datos del archivo.'),
+      ...cierra(porPagina(true)),
+      comentario(),
+      ...parrafo(`CARGA-PAGINA-${f}`),
+      comentario(' Los datos del archivo pasan a la pagina actual.'),
+      ...cierra(porPagina(false)),
+      comentario(),
+    );
+    // Al cambiar de página se guarda lo escrito (solo al modificar) y se vuelve a cargar la página nueva.
+    const cambiar = (nombre: string, ajuste: string[]): string[] => [
+      ...parrafo(nombre),
+      ...cierra([
+        areaB('IF MODO-WS = "M"'),
+        areaB(`PERFORM GUARDA-PAGINA-${f}`, 1),
+        areaB('END-IF'),
+        ...ajuste.map((x) => areaB(x)),
+        areaB('IF MODO-WS = "M"'),
+        areaB(`PERFORM CARGA-PAGINA-${f}`, 1),
+        areaB('END-IF'),
+      ]),
+      comentario(),
+    ];
+    o.push(
+      ...cambiar(`PAGINA-SIGUIENTE-${f}`, [`IF PAGINA-WS < ${total}`, '   ADD 1 TO PAGINA-WS', 'END-IF']),
+      ...cambiar(`PAGINA-ANTERIOR-${f}`, ['IF PAGINA-WS > 1', '   SUBTRACT 1 FROM PAGINA-WS', 'END-IF']),
+    );
+    return o;
   }
 
   // --- Acceso a datos por la llave (formato normal) ---
@@ -469,11 +663,15 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     const o: string[] = [];
     const deArchivoAPantalla = u.campos
       .filter((c) => usoSalida(c.pantalla))
-      .map((c) => (sql ? areaB(`MOVE ${hv(c.archivo, a)} TO ${c.pantalla.nombre} OF ${f}-OO`, 1) : areaB(`MOVE ${c.archivo.nombre} OF REG-${a} TO ${c.pantalla.nombre} OF ${f}-OO`, 1)));
+      .map((c) => (sql ? areaB(`MOVE ${hv(c.archivo, a)} TO ${c.pantalla.nombre} OF ${c.formato ?? f}-OO`, 1) : areaB(`MOVE ${c.archivo.nombre} OF REG-${a} TO ${c.pantalla.nombre} OF ${c.formato ?? f}-OO`, 1)));
+    // Con varias páginas lo escrito se pasa al archivo página por página (GUARDA-PAGINA), no aquí.
+    const conPaginas = u.campos.some((c) => c.formato !== undefined);
     const dePantallaAArchivo = (nivel: number) =>
-      u.campos
-        .filter((c) => usoEntrada(c.pantalla))
-        .map((c) => (sql ? areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${hv(c.archivo, a)}`, nivel) : areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${c.archivo.nombre} OF REG-${a}`, nivel)));
+      conPaginas
+        ? []
+        : u.campos
+            .filter((c) => usoEntrada(c.pantalla))
+            .map((c) => (sql ? areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${hv(c.archivo, a)}`, nivel) : areaB(`MOVE ${c.pantalla.nombre} OF ${f}-II TO ${c.archivo.nombre} OF REG-${a}`, nivel)));
     const llavePantalla = (k: CampoDeArchivo) => u.campos.find((c) => c.archivo.nombre === k.nombre)!.pantalla.nombre;
     o.push(...parrafo(`LEER-${a}-${f}`), comentario(` Lee ${a} por su llave y muestra sus datos en ${f}.`));
     // Con la llave de salida (detalle de una opción del subfile) la deja quien llama, ya en el archivo.
@@ -709,7 +907,7 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       areaB('PERFORM UNTIL FS-PANTALLA NOT = "00"'),
       areaB('MOVE "S" TO HAY-OPC', 1),
       areaB(`EVALUATE ${opcion.nombre} OF ${s}-II`, 1),
-      ...OPCIONES.flatMap((x) => [areaB(`WHEN "${x.valor}"`, 2), areaB(`PERFORM OPCION-${x.valor}-${s}`, 3)]),
+      ...opcionesDe(u).flatMap((x) => [areaB(`WHEN "${x.valor}"`, 2), areaB(`PERFORM OPCION-${x.valor}-${s}`, 3)]),
       areaB('WHEN SPACES', 2),
       areaB('CONTINUE', 3),
       areaB('WHEN OTHER', 2),
@@ -776,13 +974,54 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
     if (u && conLlave && !detalle) {
       adv.push(`${s}: no hay un formato con los campos de ${u.archivo} (y su llave) para mostrar el registro; 2=Modificar y 5=Consultar quedan para completar (agréguelo con «Detalle de un archivo…» en Pantallas).`);
     }
-    for (const x of OPCIONES) {
+    for (const x of opcionesDe(u)) {
       o.push(...parrafo(`OPCION-${x.valor}-${s}`), comentario(` ${x.valor}=${x.texto} en una fila de ${s}.`));
       if (!u || !conLlave) {
         o.push(comentario(' Escriba aqui lo que hace la opcion.'), areaB('CONTINUE.'), comentario());
         continue;
       }
       const a = u.archivo;
+      if (x.visor) {
+        // 7=Ver: lee el texto largo del registro de la fila y lo muestra en su subfile de solo lectura.
+        const campo = x.visor.campo;
+        o.push(areaB('MOVE SPACES TO TL-TEXTO'));
+        if (sql) {
+          o.push(
+            ...llaveFila.map((l) => areaB(`MOVE ${l.campo} OF ${s}-II TO ${hv(l.k, a)}`)),
+            areaB('EXEC SQL'),
+            areaB(`SELECT ${campo}`, 1),
+            areaB('INTO :TL-TEXTO', 2),
+            areaB(`FROM ${tablaSql(a)}`, 1),
+            ...llaveFila.map((l, i) => areaB(`${i === 0 ? 'WHERE' : '  AND'} ${l.k.nombre} = :${hv(l.k, a)}`, 1)),
+            areaB('END-EXEC'),
+            areaB('IF SQLCODE = 0'),
+            areaB(`PERFORM MOSTRAR-${x.visor.control.nombre}`, 1),
+            areaB('ELSE'),
+            areaB('IF SQLCODE = 100', 1),
+            areaB(`MOVE "No existe en ${a}." TO MENSAJE-WS`, 2),
+            areaB('ELSE', 1),
+            areaB('MOVE SQLCODE TO SQLCODE-ED', 2),
+            areaB('STRING "Error SQL " SQLCODE-ED DELIMITED BY SIZE', 2),
+            areaB('INTO MENSAJE-WS END-STRING', 4),
+            areaB('END-IF', 1),
+            areaB('END-IF.'),
+            comentario(),
+          );
+        } else {
+          o.push(
+            ...llaveFila.map((l) => areaB(`MOVE ${l.campo} OF ${s}-II TO ${l.k.nombre} OF REG-${a}`)),
+            areaB(`READ ${a} KEY IS EXTERNALLY-DESCRIBED-KEY`),
+            areaB('INVALID KEY', 1),
+            areaB(`MOVE "No existe en ${a}." TO MENSAJE-WS`, 2),
+            areaB('NOT INVALID KEY', 1),
+            areaB(`MOVE ${campo} OF REG-${a} TO TL-TEXTO`, 2),
+            areaB(`PERFORM MOSTRAR-${x.visor.control.nombre}`, 2),
+            areaB('END-READ.'),
+            comentario(),
+          );
+        }
+        continue;
+      }
       if (x.valor === '4') {
         if (sql) {
           o.push(
@@ -848,6 +1087,69 @@ export function generarProgramaPantalla(p: PantallaDSPF, op: OpcionesProgramaPan
       );
     }
     return o;
+  }
+
+  // --- Textos largos: el visor de solo lectura (líneas de largo fijo desde la posición 1) ---
+  for (const dv of datosVisores) {
+    const ctl = dv.visor.control;
+    const sflV = dv.visor.subfile;
+    const V = ctl.nombre;
+    const vlargo = camposDe(ctl).find((c) => c.nombre === 'VLARGO');
+    const mensajeV = mensajeEn(ctl);
+    t.push(
+      ...parrafo(`MOSTRAR-${V}`),
+      comentario(` Muestra ${dv.visor.campo} de ${dv.visor.archivo} (en TL-TEXTO), solo para leer.`),
+      comentario(' El largo es hasta el ultimo caracter con datos.'),
+      areaB(`MOVE ${dv.longitud} TO TL-LARGO`),
+      areaB('MOVE "N" TO FIN-VER'),
+      areaB('PERFORM UNTIL FIN-VER = "S"'),
+      areaB('IF TL-LARGO = 0', 1),
+      areaB('MOVE "S" TO FIN-VER', 2),
+      areaB('ELSE', 1),
+      areaB('IF TL-TEXTO(TL-LARGO:1) = SPACE OR LOW-VALUE', 2),
+      areaB('SUBTRACT 1 FROM TL-LARGO', 3),
+      areaB('ELSE', 2),
+      areaB('MOVE "S" TO FIN-VER', 3),
+      areaB('END-IF', 2),
+      areaB('END-IF', 1),
+      areaB('END-PERFORM'),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLCLR'), true, 0),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLDSP'), false, 0),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLDSPCTL'), false, 0),
+      ...escribir(ctl, 0),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLCLR'), false, 0),
+      areaB('MOVE ZEROES TO NREL'),
+      areaB('MOVE 1 TO TL-I'),
+      areaB('PERFORM UNTIL TL-I > TL-LARGO'),
+      areaB(`MOVE TL-TEXTO(TL-I:${dv.ancho}) TO ${dv.linea} OF ${sflV.nombre}-OO`, 1),
+      areaB('ADD 1 TO NREL', 1),
+      areaB(`WRITE SUBFILE R-PANTALLA FROM ${sflV.nombre}-OO FORMAT "${sflV.nombre}"`, 1),
+      areaB('INVALID KEY CONTINUE', 2),
+      areaB('END-WRITE', 2),
+      areaB(`ADD ${dv.ancho} TO TL-I`, 1),
+      areaB('END-PERFORM'),
+      ...(vlargo ? [areaB(`MOVE TL-LARGO TO ${vlargo.nombre} OF ${V}-OO`)] : []),
+      ...(mensajeV ? [areaB(`MOVE SPACES TO ${mensajeV.nombre} OF ${V}-OO`)] : []),
+      areaB('IF NREL > 0'),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLDSP'), true, 1),
+      ...(indicador(ctl, indicadorDe(ctl, 'SFLDSP'), true, 1).length === 0 ? [areaB('CONTINUE', 1)] : []),
+      areaB('ELSE'),
+      ...(mensajeV
+        ? [areaB(`MOVE "${dv.visor.campo} no tiene datos." TO ${mensajeV.nombre} OF ${V}-OO`, 1)]
+        : [areaB(`MOVE "${dv.visor.campo} no tiene datos." TO MENSAJE-WS`, 1)]),
+      areaB('END-IF'),
+      ...indicador(ctl, indicadorDe(ctl, 'SFLDSPCTL'), true, 0),
+      areaB('MOVE "N" TO FIN-VER'),
+      areaB('PERFORM UNTIL FIN-VER = "S"'),
+      ...escribir(ctl, 1),
+      ...leer(ctl, 1),
+      // Solo para leer: cualquier tecla vuelve (F3 además sale del programa). AvPag y RePag los atiende el sistema.
+      ...(hayTecla(3) ? [areaB('IF F3', 1), areaB('MOVE "S" TO SALIR-WS', 2), areaB('END-IF', 1)] : []),
+      areaB('MOVE "S" TO FIN-VER', 1),
+      areaB('END-PERFORM'),
+      areaB('MOVE ZEROES TO MDTO.'),
+      comentario(),
+    );
   }
 
   const largas = t.filter((l) => l.length > 72);

@@ -4,9 +4,9 @@
  * E/S nativa o SQL; el SQL solo en los tipos SQLCBL y SQLCBLLE (siempre se compila con COMMIT(*NONE)).
  */
 import { RE_NOMBRE, areaA, areaB, comentario, parrafo } from './cobolFormato';
-import { generarAccesoArchivos } from './accesoArchivos';
+import { comentarioLargo, generarAccesoArchivos } from './accesoArchivos';
 import type { OpcionesAcceso } from './accesoArchivos';
-import { generarLecturasRelacionadas } from './lecturaRelacionada';
+import { PARRAFO_RECORRIDO, generarLecturasRelacionadas } from './lecturaRelacionada';
 import type { CatalogoTablas, Relacion } from '../relaciones/modelo';
 
 export type TipoProgramaArchivos = 'CBL' | 'CBLLE' | 'SQLCBL' | 'SQLCBLLE';
@@ -47,6 +47,7 @@ export function generarProgramaConArchivos(op: OpcionesProgramaArchivos): Result
   });
   adv.push(...lecturas.advertencias);
   const nativos = acceso.usaNativo;
+  const conRelaciones = lecturas.lecturas.length > 0;
   const resumen = op.archivos
     .map((a) => `${a.nombre.toUpperCase()} (${a.modo === 'sql' ? 'SQL' : 'nativo'})`)
     .join(', ');
@@ -56,7 +57,7 @@ export function generarProgramaConArchivos(op: OpcionesProgramaArchivos): Result
     comentario('------------------------'),
     areaA(`PROGRAM-ID.  ${programa}.`),
     areaA(`AUTHOR. ${(op.autor.trim() || 'APPISERIES').toUpperCase().replace(/[^A-Z0-9 ]/g, '')}.`),
-    comentario(` Archivos: ${resumen}.`.slice(0, 66)),
+    ...comentarioLargo(`Archivos: ${resumen}.`),
     comentario(' Generado por AppISERIES.'),
     ...(acceso.usaSql ? [comentario(' Con SQL: compilar con COMMIT(*NONE).')] : []),
     areaA('ENVIRONMENT DIVISION.'),
@@ -77,15 +78,16 @@ export function generarProgramaConArchivos(op: OpcionesProgramaArchivos): Result
     comentario('-------------------'),
     areaA('PRINCIPAL.'),
     areaB('PERFORM INICIO'),
+    ...(conRelaciones
+      ? [
+          comentario('    Recorre los archivos relacionados; procese cada registro'),
+          comentario('    donde dice Procese aqui (ver RECORRER-RELACIONES).'),
+          areaB(`PERFORM ${PARRAFO_RECORRIDO}`),
+        ]
+      : []),
     comentario('    Escriba aqui la logica del programa. Para cada archivo A'),
     comentario('    hay LEER-A, AGREGAR-A, MODIFICAR-A, ELIMINAR-A,'),
     comentario('    INICIAR-A y SIGUIENTE-A (ver su detalle mas abajo).'),
-    ...(lecturas.lecturas.length > 0
-      ? [
-          comentario('    Lectura relacionada (con el archivo de origen cargado):'),
-          ...lecturas.lecturas.flatMap((l) => l.nombres.map((n) => comentario(`      ${n}`))),
-        ]
-      : []),
     areaB('PERFORM TERMINO'),
     areaB('GOBACK.'),
     comentario(),
@@ -96,8 +98,19 @@ export function generarProgramaConArchivos(op: OpcionesProgramaArchivos): Result
     ...parrafo('TERMINO'),
     areaB(acceso.cerrar.length > 0 ? `CLOSE ${acceso.cerrar.join(' ')}.` : 'CONTINUE.'),
     comentario(),
+    ...(conRelaciones
+      ? [
+          comentario(' Lectura relacionada: con el archivo de origen cargado,'),
+          comentario(' cada pareja lee el de destino (LEE: un registro; INI y'),
+          comentario(' SIG: varios, con START o cursor).'),
+          comentario(),
+          ...lecturas.recorrido,
+          ...lecturas.parrafos,
+          comentario(' Acceso a cada archivo.'),
+          comentario(),
+        ]
+      : []),
     ...acceso.parrafos,
-    ...lecturas.parrafos,
   ];
   const largas = t.filter((l) => l.length > 72);
   if (largas.length > 0) adv.push(`${largas.length} líneas pasan de la columna 72; revíselas en el editor.`);

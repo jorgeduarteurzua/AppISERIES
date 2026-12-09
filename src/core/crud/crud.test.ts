@@ -10,6 +10,7 @@ import { nombreArchivoTabla, tipoDeTabla } from '../tablas/modelo';
 import type { Tabla } from '../tablas/modelo';
 import { parsearTabla } from '../tablas/parserTabla';
 import { generarCrud } from './crud';
+import { revisarProgramaYPantalla } from '../as400/coherencia';
 import type { OpcionesCrud, TeclaCrud } from './crud';
 import { COLUMNA_MAXIMA } from './generadorCobolCrud';
 import { nombresRegistros } from './generadorPantallaCrud';
@@ -156,11 +157,13 @@ describe('CRUD en pantalla normal (ASQRY03F)', () => {
     expect(detalle).not.toMatch(/WHEN INTRO[\s\S]*GRABAR/);
   });
 
-  it('el UPDATE no toca la llave y usa la llave original en el WHERE', () => {
+  it('el UPDATE no toca la llave y identifica el registro por su numero relativo (RRN)', () => {
     const update = r.cobol.slice(r.cobol.indexOf('UPDATE ASQRY03F'), r.cobol.indexOf('END-EXEC', r.cobol.indexOf('UPDATE ASQRY03F')));
     expect(update).not.toMatch(/SET\s+CODEVE/);
     expect(update).toContain('DESEVE = :DESEVE-WS');
-    expect(update).toContain('WHERE CODEVE = :CODEVE-LW');
+    // El registro se identifica por su numero relativo: la llave puede repetirse.
+    expect(update).toContain('UPDATE ASQRY03F TBL');
+    expect(update).toContain('WHERE RRN(TBL) = :RRN-LW');
   });
 
   it('la lista se arma como una línea y se muestra una parte con OFFSET-WS', () => {
@@ -245,21 +248,21 @@ describe('tamaño de pantalla: 80 o 132', () => {
     expect(sinErrores(r)).toEqual([]);
   });
 
-  it('forzar 80 cuando el detalle elegido no cabe da un error claro', () => {
+  it('forzar 80 cuando el detalle no cabe en una pantalla lo reparte en páginas', () => {
     const campos: Array<[string, number, string, number?]> = [['CODIGO', 5, 'S', 0]];
     for (let i = 1; i <= 16; i++) campos.push([`CAMPO${i}`, 10, 'A']);
     const muchos = tablaDe(campos, ['CODIGO']);
-    expect(() => generarCrud(muchos, opciones('MUCHOS', { ancho: 80, camposDetalle: campos.map(([n]) => n) }))).toThrow(
-      /17 filas.*caben 16.*80 columnas/s,
-    );
-    // Sin elegir campos, en 80 columnas quedan fuera los que no caben y se avisa.
+    // 17 filas no caben en las 16 de 80 columnas: la llave va en las dos páginas y no se deja ningún campo fuera.
     const r = generarCrud(muchos, opciones('MUCHOS', { ancho: 80 }));
-    expect(r.plan.detalle).toHaveLength(16);
-    expect(r.plan.advertencias.join(' ')).toMatch(/No caben todos los campos.*CAMPO16/);
+    expect(r.plan.tamano.columnas).toBe(80);
+    expect(r.plan.detalle).toHaveLength(17);
+    expect(r.plan.diseno.paginas).toHaveLength(2);
+    expect(r.plan.diseno.paginas[1].llavesRepetidas.map((l) => l.campo.nombre)).toEqual(['CODIGO']);
+    expect(r.plan.advertencias.join(' ')).toMatch(/El detalle tiene 2 páginas.*1: CODIGO, CAMPO1.*2: CAMPO\d+/);
+    expect(r.plan.advertencias.join(' ')).not.toMatch(/No caben todos/);
+    expect(sinErrores(r)).toEqual([]);
   });
-});
-
-describe('desplazamiento a la derecha', () => {
+});describe('desplazamiento a la derecha', () => {
   it('si las columnas no caben se agregan F19 y F20 y el programa desplaza por columnas', () => {
     const r = generarCrud(leerReal('ASQRY19F.TXT'), opciones('ASQRY19F'));
     expect(r.plan.diseno.desplaza).toBe(true);
@@ -654,10 +657,16 @@ describe('detalles del plan', () => {
   it('una llave compuesta numérica usa PIC con signo y una llave oculta por campo', () => {
     const r = generarCrud(leerReal('ASQRY12F.TXT'), opciones('ASQRY12F'));
     expect(r.plan.llaves.map((c) => c.nombre)).toEqual(['NROPRO', 'CORPRO', 'NOMARC']);
-    expect(r.cobol).toContain('77 POSICION-WS           PIC S9(5).');
+    // Llave compuesta: se posiciona por los tres campos (POS1, POS2 y POS3), en el orden de la llave.
+    expect(r.plan.posicion.map((p) => [p.nombre, p.campo.nombre])).toEqual([['POS1', 'NROPRO'], ['POS2', 'CORPRO'], ['POS3', 'NOMARC']]);
+    expect(r.cobol).toContain('77 POS1-WS               PIC S9(5).');
+    expect(r.cobol).toMatch(/WHERE \(NROPRO > :POS1-WS\)\n\s+OR \(NROPRO = :POS1-WS AND\n\s+CORPRO > :POS2-WS\)\n\s+OR \(NROPRO = :POS1-WS AND\n\s+CORPRO = :POS2-WS AND\n\s+NOMARC >= :POS3-WS\)/);
+    expect(r.cobol).toMatch(/IF POS1 OF C01-II NOT = POS1-ANT-WS\n\s+OR POS2 OF C01-II NOT = POS2-ANT-WS\n\s+OR POS3 OF C01-II NOT = POS3-ANT-WS/);
     expect(r.cobol).toContain('ORDER BY NROPRO, CORPRO, NOMARC');
-    expect(r.cobol).toMatch(/WHERE NROPRO = :NROPRO-LW\n\s+AND CORPRO = :CORPRO-LW\n\s+AND NOMARC = :NOMARC-LW/);
-    expect(r.dds).toMatch(/POSICION +5S 0B/);
+    expect(r.cobol).toContain('WHERE RRN(TBL) = :RRN-LW');
+    expect(r.dds).toMatch(/HKRRN +10S 0H/);
+    expect(r.dds).toMatch(/POS1 +5S 0B +3 \d+DSPATR\(UL\)/);
+    expect(r.dds).toMatch(/POS3 +10A +B +3 \d+/);
     expect(r.dds).toMatch(/HK02 +5S 0H/);
     expect(r.dds).toMatch(/HK03 +10A +H/);
     expect(r.cobol).not.toContain('NROPRO-WS = SPACES');
@@ -676,23 +685,24 @@ describe('detalles del plan', () => {
     expect(detalle).not.toContain('WHEN F8');
   });
 
-  it('mete los textos largos en varias filas y deja fuera lo que no cabe, con aviso', () => {
+  it('mete los textos largos en varias filas y lo que no cabe pasa a otra página, con aviso', () => {
     const r = generarCrud(leerReal('ASQRY05F.TXT'), opciones('ASQRY05F'));
     const detalle = r.plan.detalle;
     expect(detalle.map((c) => c.nombre)).toContain('NOMKEYCO');
-    // Con 132 columnas caben más campos: 500 se parte en 5 filas de 100.
+    // Con 132 columnas caben más filas: 500 se parte en 5 filas de 100.
     expect(r.plan.tamano.columnas).toBe(132);
     expect(detalle.find((c) => c.nombre === 'NOMKEYCO')).toMatchObject({ cntfld: 100, filasDetalle: 5 });
     expect(r.dds).toContain('CNTFLD(100)');
-    // Son 23 filas y la pantalla más grande tiene 19: algo queda fuera.
-    expect(detalle.length).toBeLessThan(11);
-    expect(r.plan.advertencias.join(' ')).toMatch(/No caben todos los campos en una pantalla: quedan fuera del detalle .*\(\d+\)/);
+    // Son 23 filas y la pantalla más grande tiene 19: ningún campo se deja fuera, hay otra página.
+    expect(r.plan.diseno.paginas.length).toBeGreaterThan(1);
+    expect(detalle.length).toBe(r.plan.diseno.paginas.flatMap((p) => p.campos).length);
+    expect(r.plan.advertencias.join(' ')).toMatch(/El detalle tiene \d+ páginas/);
+    expect(r.dds).toMatch(/ROLLUP\(42\)/);
+    expect(r.dds).toMatch(/ROLLDOWN\(43\)/);
     expect(sinErrores(r)).toEqual([]);
-  });
-
-  it('en la lista un texto se muestra completo hasta 250 caracteres y se avisa si pasa de eso', () => {
+  });  it('en la lista un texto se muestra completo hasta 250 caracteres y se avisa si pasa de eso', () => {
     const tabla = tablaDe([['CODIGO', 5, 'S', 0], ['DESCRIP', 50, 'A'], ['NOTA', 300, 'A']], ['CODIGO']);
-    const r = generarCrud(tabla, opciones('TEXTOS'));
+    const r = generarCrud(tabla, opciones('TEXTOS', { camposLista: ['CODIGO', 'DESCRIP', 'NOTA'] }));
     const ancho = (n: string) => r.plan.diseno.columnasLista.find((c) => c.campo.nombre === n)?.ancho;
     expect(ancho('DESCRIP')).toBe(50);
     expect(ancho('NOTA')).toBe(250);
@@ -719,7 +729,7 @@ describe('detalles del plan', () => {
     expect(r.plan.advertencias.join('\n')).toMatch(/DATE se llama DATE1/);
   });
 
-  it('una primera llave descendente no tiene posicionador', () => {
+  it('una primera llave descendente se posiciona hacia abajo (<=)', () => {
     const tabla = tablaDe([['CODIGO', 5, 'S', 0], ['NOMBRE', 20, 'A']], []);
     tabla.registros[0].elementos.push({
       tipo: 'llave',
@@ -729,10 +739,9 @@ describe('detalles del plan', () => {
       comentarios: [],
     });
     const r = generarCrud(tabla, opciones('DESC'));
-    expect(r.plan.posicionable).toBe(false);
+    expect(r.plan.posicionable).toBe(true);
     expect(r.cobol).toContain('ORDER BY CODIGO DESC');
-    expect(r.cobol).not.toContain('POSICION');
-    expect(r.dds).not.toContain('POSICION');
+    expect(r.cobol).toContain('WHERE CODIGO <= :POSICION-WS');
   });
 
   it('los campos con decimales usan PIC con V y se editan con signo en la lista', () => {
@@ -790,18 +799,19 @@ describe('errores claros', () => {
     expect(() => generarCrud(leerReal('ASQRY03F.TXT'), opciones('ASQRY03F', { camposDetalle: ['DESEVE'] }))).toThrow(/llave CODEVE/);
   });
 
-  it('quita campos que no caben, y si se piden todos explica por qué no cabe', () => {
+  it('reparte en páginas lo que no cabe, sin dejar campos fuera ni dar error', () => {
     const campos: Array<[string, number, string]> = [['CODIGO', 5, 'S']];
     for (let i = 1; i <= 25; i++) campos.push([`CAMPO${i}`, 10, 'A']);
     const tabla = tablaDe(campos.map(([n, l, t]) => [n, l, t, t === 'S' ? 0 : undefined]), ['CODIGO']);
     const r = generarCrud(tabla, opciones('GRANDE'));
-    expect(r.plan.detalle.length).toBeLessThanOrEqual(19);
-    expect(r.plan.advertencias.join(' ')).toMatch(/No caben todos los campos/);
-    expect(() => generarCrud(tabla, opciones('GRANDE', { camposDetalle: campos.map(([n]) => n) }))).toThrow(/no cabe en una pantalla/);
+    expect(r.plan.detalle).toHaveLength(26);
+    expect(r.plan.diseno.paginas.length).toBeGreaterThan(1);
+    expect(r.plan.advertencias.join(' ')).toMatch(/El detalle tiene \d+ páginas/);
+    const pedido = generarCrud(tabla, opciones('GRANDE', { camposDetalle: campos.map(([n]) => n) }));
+    expect(pedido.plan.detalle).toHaveLength(26);
+    expect(sinErrores(pedido)).toEqual([]);
   });
-});
-
-describe('los 48 fuentes reales', () => {
+});describe('los 48 fuentes reales', () => {
   const archivos = readdirSync(dirFuentesTablas).filter((f) => f.toUpperCase().endsWith('.TXT'));
 
   for (const modo of ['normal', 'window'] as const) {
@@ -821,6 +831,8 @@ describe('los 48 fuentes reales', () => {
         expect(sinErrores(r), nombre).toEqual([]);
         expect(parsearDspf(r.dds, 'X').advertencias, nombre).toEqual([]);
         for (const l of r.cobol.split('\n')) expect(l.length, `${nombre}: ${l}`).toBeLessThanOrEqual(COLUMNA_MAXIMA);
+        // El programa y la pantalla cuadran: cada copia, campo e indicador existe (si no, LBL1236 o LBL1326).
+        expect(revisarProgramaYPantalla(r.cobol, r.plan.opciones.nombrePantalla, r.dds), nombre).toEqual([]);
       }
       expect(generados).toBeGreaterThan(15);
     });
@@ -922,19 +934,22 @@ describe('texto largo en el detalle: CNTFLD', () => {
     expect(con({ NOEXISTE: 5 })).toThrow(/no existe/);
   });
 
-  it('cuenta las filas: si no caben ni partiéndolos, explica cuántas faltan', () => {
+  it('cuenta las filas: si no caben en una pantalla, cada página lleva lo que cabe (y un campo que no cabe solo da error)', () => {
     const t = tablaDe([['CODIGO', 5, 'S', 0], ['A', 500, 'A'], ['B', 500, 'A'], ['C', 500, 'A']], ['CODIGO']);
-    expect(() => generarCrud(t, opciones('MUCHO', { ancho: 80, camposDetalle: ['CODIGO', 'A', 'B', 'C'] }))).toThrow(
-      /31 filas y no cabe en una pantalla \(caben 16\)/,
-    );
-    // En 132 columnas el mismo detalle cabe: cada 500 se parte en 5 filas de 100.
-    expect(generarCrud(t, opciones('MUCHO', { camposDetalle: ['CODIGO', 'A', 'B', 'C'] })).plan.tamano.columnas).toBe(132);
-    const r = generarCrud(t, opciones('MUCHO', { ancho: 80 }));
-    expect(r.plan.detalle.map((c) => c.nombre)).toEqual(['CODIGO', 'A']);
-    expect(r.plan.advertencias.join(' ')).toMatch(/quedan fuera del detalle B \(500\), C \(500\)/);
-  });
-
-  it('en ventanas el ancho disponible es menor: 70 se parte en 35 y la ventana crece con las filas', () => {
+    // En 80 columnas cada 500 ocupa 10 filas: uno por página, con la llave repetida.
+    const r80 = generarCrud(t, opciones('MUCHO', { ancho: 80, camposDetalle: ['CODIGO', 'A', 'B', 'C'] }));
+    expect(r80.plan.diseno.paginas.map((p) => p.campos.filter((c) => !c.llave).map((c) => c.nombre))).toEqual([['A'], ['B'], ['C']]);
+    expect(r80.plan.diseno.paginas.map((p) => p.filas)).toEqual([11, 11, 11]);
+    // En 132 columnas el mismo detalle cabe en una: cada 500 se parte en 5 filas de 100.
+    const auto132 = generarCrud(t, opciones('MUCHO', { camposDetalle: ['CODIGO', 'A', 'B', 'C'] }));
+    expect(auto132.plan.tamano.columnas).toBe(132);
+    expect(auto132.plan.diseno.paginas).toHaveLength(1);
+    // Un campo que no cabe ni solo en una página: en el detalle automático queda fuera, con aviso; pedido, da el error.
+    const enorme = tablaDe([['CODIGO', 5, 'S', 0], ['X', 5000, 'A']], ['CODIGO']);
+    const auto = generarCrud(enorme, opciones('ENORME', { ancho: 80 }));
+    expect(auto.plan.fueraPorTamano).toEqual(['X']);
+    expect(() => generarCrud(enorme, opciones('ENORME', { ancho: 80, camposDetalle: ['CODIGO', 'X'] }))).toThrow(/El campo X ocupa \d+ filas y no cabe en una página/);
+  });  it('en ventanas el ancho disponible es menor: 70 se parte en 35 y la ventana crece con las filas', () => {
     const r = generarCrud(tabla, opciones('DIRECC', { tipoPantalla: 'window' }));
     expect(campo(r, 'DIRECCION')).toMatchObject({ cntfld: 35, filasDetalle: 2 });
     expect(campo(r, 'COMUNA').filaDetalle).toBe(7);

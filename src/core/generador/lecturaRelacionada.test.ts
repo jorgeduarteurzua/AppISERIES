@@ -75,7 +75,7 @@ describe('lectura relacionada: nativo 1:1', () => {
   });
   it('no pasa de la columna 72 y lo anuncia en PRINCIPAL', () => {
     expect(sinPasar72(r.cobol)).toEqual([]);
-    expect(r.cobol).toContain('      *      LEE-CLIENTES-DE-PEDIDOS');
+    expect(r.cobol).toContain('PERFORM RECORRER-RELACIONES');
     expect(r.advertencias).toEqual([]);
   });
 });
@@ -198,5 +198,95 @@ describe('lectura relacionada: nombres, avisos y errores', () => {
     const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo' }, []);
     expect(r.cobol).not.toContain('COINCIDE-WS');
     expect(r.cobol).not.toContain('Lectura relacionada');
+  });
+});
+
+describe('lectura relacionada: un registro o varios, a elección', () => {
+  const lectura = (lec: 'uno' | 'varios', o: string, d: string, pares: Array<[string, string]>) => {
+    const r = rel(o, d, pares);
+    return { ...r, lectura: lec };
+  };
+  it('«uno» en nativo sin la llave completa: START y el primero que coincide', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo' }, [lectura('uno', 'CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']])]);
+    const p = parrafo(r.cobol, 'LEE-PEDIDOS-DE-CLIENTES');
+    expect(p).toMatch(/INITIALIZE REG-PEDIDOS\n +MOVE CODCLI OF REG-CLIENTES TO CODCLI OF REG-PEDIDOS\n +MOVE "S" TO HAY-PEDIDOS\n +START PEDIDOS/);
+    expect(p).toContain('PERFORM UNTIL COINCIDE-WS = "S" OR HAY-PEDIDOS = "N"');
+    expect(p).toMatch(/IF HAY-PEDIDOS = "N"\n +MOVE "Sin PEDIDOS de CLIENTES\." TO MENSAJE-WS/);
+    expect(r.advertencias.join('\n')).toContain('se lee solo el primero');
+    expect(r.cobol).toContain('77 COINCIDE-WS');
+    expect(sinPasar72(r.cobol)).toEqual([]);
+  });
+  it('«varios» aunque la llave sea única: INI y SIG', () => {
+    const r = generar({ PEDIDOS: 'nativo', CLIENTES: 'nativo' }, [lectura('varios', 'PEDIDOS', 'CLIENTES', [['CODCLI', 'CODCLI']])]);
+    expect(parrafo(r.cobol, 'INI-CLIENTES-DE-PEDIDOS')).toContain('START CLIENTES');
+    expect(parrafo(r.cobol, 'SIG-CLIENTES-DE-PEDIDOS')).toContain('READ CLIENTES NEXT RECORD');
+    expect(parrafo(r.cobol, 'LEE-CLIENTES-DE-PEDIDOS')).toBe('');
+  });
+  it('«uno» en SQL sin llave única toma el primero', () => {
+    const r = generar({ CLIENTES: 'sql', LINEAS: 'sql' }, [lectura('uno', 'CLIENTES', 'LINEAS', [['CODCLI', 'CODCLI']])]);
+    expect(parrafo(r.cobol, 'LEE-LINEAS-DE-CLIENTES')).toMatch(/WHERE CODCLI = :CODCLI-LINEAS\n +FETCH FIRST 1 ROW ONLY\n +END-EXEC/);
+  });
+  it('«uno» con la llave única completa no necesita FETCH FIRST', () => {
+    const r = generar({ PEDIDOS: 'sql', CLIENTES: 'sql' }, [lectura('uno', 'PEDIDOS', 'CLIENTES', [['CODCLI', 'CODCLI']])]);
+    expect(parrafo(r.cobol, 'LEE-CLIENTES-DE-PEDIDOS')).not.toContain('FETCH FIRST');
+  });
+});
+
+describe('recorrido de las relaciones', () => {
+  it('lee el archivo raíz completo y, por cada registro, el relacionado, y PRINCIPAL lo ejecuta', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo' }, [rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']])]);
+    const p = parrafo(r.cobol, 'RECORRER-RELACIONES');
+    expect(p).toMatch(/PERFORM INICIAR-CLIENTES\n +IF HAY-CLIENTES = "S"\n +PERFORM SIGUIENTE-CLIENTES\n +END-IF\n +PERFORM UNTIL HAY-CLIENTES = "N"/);
+    expect(p).toMatch(/PERFORM INI-PEDIDOS-DE-CLIENTES\n +IF HAY-PEDIDOS = "S"\n +PERFORM SIG-PEDIDOS-DE-CLIENTES\n +END-IF\n +PERFORM UNTIL HAY-PEDIDOS = "N"/);
+    expect(p).toContain('Procese aqui CLIENTES (REG-CLIENTES)');
+    expect(p).toContain('Procese aqui PEDIDOS (REG-PEDIDOS)');
+    expect(p).toMatch(/PERFORM SIGUIENTE-CLIENTES\n +END-PERFORM\./);
+    expect(parrafo(r.cobol, 'PRINCIPAL')).toContain('PERFORM RECORRER-RELACIONES');
+    expect(sinPasar72(r.cobol)).toEqual([]);
+  });
+  it('los párrafos de relación van antes de los de cada archivo', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo' }, [rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']])]);
+    const i = (n: string) => r.cobol.indexOf(`\n       ${n}.\n`);
+    expect(i('TERMINO')).toBeLessThan(i('RECORRER-RELACIONES'));
+    expect(i('RECORRER-RELACIONES')).toBeLessThan(i('INI-PEDIDOS-DE-CLIENTES'));
+    expect(i('INI-PEDIDOS-DE-CLIENTES')).toBeLessThan(i('INICIAR-CLIENTES'));
+  });
+  it('encadena las relaciones, una dentro de otra', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo', LINEAS: 'nativo' }, [
+      rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']]),
+      rel('PEDIDOS', 'LINEAS', [['NUMPED', 'NUMPED']]),
+    ]);
+    const p = parrafo(r.cobol, 'RECORRER-RELACIONES');
+    expect(p.indexOf('PERFORM INI-LINEAS-DE-PEDIDOS')).toBeGreaterThan(p.indexOf('PERFORM UNTIL HAY-PEDIDOS = "N"'));
+    expect(p.indexOf('PERFORM INI-LINEAS-DE-PEDIDOS')).toBeLessThan(p.indexOf('PERFORM SIG-PEDIDOS-DE-CLIENTES', p.indexOf('PERFORM UNTIL HAY-PEDIDOS')));
+    expect(sinPasar72(r.cobol)).toEqual([]);
+  });
+  it('dos relaciones desde el mismo archivo se leen una después de otra', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo', LINEAS: 'nativo' }, [
+      rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']]),
+      rel('CLIENTES', 'LINEAS', [['CODCLI', 'CODCLI']]),
+    ]);
+    const p = parrafo(r.cobol, 'RECORRER-RELACIONES');
+    expect(p.indexOf('PERFORM INI-PEDIDOS-DE-CLIENTES')).toBeLessThan(p.indexOf('PERFORM INI-LINEAS-DE-CLIENTES'));
+    expect(p.match(/PERFORM INICIAR-CLIENTES/g)).toHaveLength(1);
+  });
+  it('un registro hijo se lee con LEE y se procesa si existe', () => {
+    const r = generar({ PEDIDOS: 'nativo', CLIENTES: 'nativo' }, [rel('PEDIDOS', 'CLIENTES', [['CODCLI', 'CODCLI']])]);
+    expect(parrafo(r.cobol, 'RECORRER-RELACIONES')).toMatch(/PERFORM LEE-CLIENTES-DE-PEDIDOS\n +IF HAY-CLIENTES = "S"\n +\* +Procese aqui CLIENTES/);
+  });
+  it('con SQL cierra los cursores', () => {
+    const r = generar({ CLIENTES: 'sql', PEDIDOS: 'sql' }, [rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']])]);
+    const p = parrafo(r.cobol, 'RECORRER-RELACIONES');
+    expect(p).toContain('PERFORM CER-PEDIDOS-DE-CLIENTES');
+    expect(p).toContain('PERFORM CERRAR-CLIENTES');
+  });
+  it('un ciclo entre archivos no se repite y se avisa', () => {
+    const r = generar({ CLIENTES: 'nativo', PEDIDOS: 'nativo' }, [rel('CLIENTES', 'PEDIDOS', [['CODCLI', 'CODCLI']]), rel('PEDIDOS', 'CLIENTES', [['CODCLI', 'CODCLI']])]);
+    expect(r.advertencias.join('\n')).toContain('forma un ciclo');
+    expect(r.advertencias.join('\n')).toContain('Hay 2 relaciones entre CLIENTES y PEDIDOS');
+  });
+  it('sin relaciones no hay recorrido', () => {
+    const r = generar({ CLIENTES: 'nativo' }, []);
+    expect(r.cobol).not.toContain('RECORRER-RELACIONES');
   });
 });

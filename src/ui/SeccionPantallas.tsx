@@ -11,6 +11,8 @@ import { PanelPropiedades } from './componentes/propiedades/PanelPropiedades';
 import { BotonesGuardar } from './componentes/BotonesGuardar';
 import { guardarPantalla } from './estado/guardado';
 import { AccionesFuentes } from './componentes/AccionesFuentes';
+import { BotonEliminarFila } from './componentes/BotonEliminarFila';
+import { eliminarPantalla } from './estado/eliminar';
 import { BotonAs400 } from './as400/BotonAs400';
 import { fuentesDePantalla } from './estado/fuentesEnvio';
 import { nombreCortoPantalla as nombreCorto } from './estado/nombres';
@@ -190,7 +192,8 @@ export function SeccionPantallas() {
                     onClick={() => cargarArchivo(a.ruta, a.nombre)}
                     title={a.nombre}
                   >
-                    {nombreCorto(a.nombre)}
+                    <span className="archivo-nombre">{nombreCorto(a.nombre)}</span>
+                    <BotonEliminarFila nombre={a.nombre} alEliminar={() => void eliminarPantalla(a)} />
                   </li>
                 ))}
               </ul>

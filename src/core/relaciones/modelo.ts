@@ -36,6 +36,14 @@ export interface FiltroRelacion {
   valor: string;
 }
 
+/**
+ * Cómo se lee el archivo de destino a partir del de origen (el «padre», que ya está leído):
+ * uno lee un solo registro (1:1 o N:1) y arios recorre todos los que coinciden (1:N).
+ * Sin elegir, se deduce de las llaves.
+ */
+export type LecturaRelacion = 'uno' | 'varios';
+export const LECTURAS: readonly LecturaRelacion[] = ['uno', 'varios'];
+
 export interface Relacion {
   /** Estable: depende solo de los archivos, de los pares y de los filtros. */
   id: string;
@@ -45,6 +53,8 @@ export interface Relacion {
   fuente: FuenteRelacion;
   /** Condiciones fijas, si las hay. Sin filtros no existe la propiedad. */
   filtros?: FiltroRelacion[];
+  /** Un registro o varios del destino; sin la propiedad se deduce de las llaves. */
+  lectura?: LecturaRelacion;
 }
 
 /** Los archivos abiertos en Tablas, por nombre (la forma de `useTablas.catalogo`). */
@@ -71,20 +81,34 @@ export function idRelacion(origen: string, destino: string, pares: ParCampos[], 
   return filtros.length === 0 ? base : `${base}|${filtros.map(textoDeFiltro).sort().join('|')}`;
 }
 
-export function crearRelacion(origen: string, destino: string, pares: ParCampos[], fuente: FuenteRelacion, filtros: FiltroRelacion[] = []): Relacion {
+export function crearRelacion(
+  origen: string,
+  destino: string,
+  pares: ParCampos[],
+  fuente: FuenteRelacion,
+  filtros: FiltroRelacion[] = [],
+  lectura?: LecturaRelacion,
+): Relacion {
   const o = nombreSinBiblioteca(origen);
   const d = nombreSinBiblioteca(destino);
   const ps = pares.map((p) => ({ origen: p.origen.trim().toUpperCase(), destino: p.destino.trim().toUpperCase() }));
   const fs = filtros.map(normalizarFiltro);
-  return { id: idRelacion(o, d, ps, fs), origen: o, destino: d, pares: ps, fuente, ...(fs.length > 0 ? { filtros: fs } : {}) };
+  return { id: idRelacion(o, d, ps, fs), origen: o, destino: d, pares: ps, fuente, ...(fs.length > 0 ? { filtros: fs } : {}), ...(lectura ? { lectura } : {}) };
 }
 
 /** La misma relación con otros pares o filtros (conserva el origen y el destino). */
-export function conCambios(r: Relacion, cambios: { pares?: ParCampos[]; filtros?: FiltroRelacion[]; fuente?: FuenteRelacion }): Relacion {
-  return crearRelacion(r.origen, r.destino, cambios.pares ?? r.pares, cambios.fuente ?? r.fuente, cambios.filtros ?? r.filtros ?? []);
+export function conCambios(
+  r: Relacion,
+  cambios: { pares?: ParCampos[]; filtros?: FiltroRelacion[]; fuente?: FuenteRelacion; lectura?: LecturaRelacion | null },
+): Relacion {
+  const lectura = cambios.lectura === undefined ? r.lectura : (cambios.lectura ?? undefined);
+  return crearRelacion(r.origen, r.destino, cambios.pares ?? r.pares, cambios.fuente ?? r.fuente, cambios.filtros ?? r.filtros ?? [], lectura);
 }
 
-/** La misma relación vista desde el otro archivo: el origen pasa a ser el destino. Los pares y filtros se dan vuelta. */
+/**
+ * La misma relación vista desde el otro archivo: el origen pasa a ser el destino. Los pares y filtros se dan vuelta.
+ * La lectura (uno o varios) se pierde: depende de cuál sea ahora el destino.
+ */
 export function invertirRelacion(r: Relacion): Relacion {
   return crearRelacion(
     r.destino,

@@ -19,7 +19,8 @@ import {
   seBorraAntesDeCrear,
   spoolsDeListado,
 } from '../../../src/core/as400/comandos';
-import { hayErrorGrave, leerListado } from '../../../src/core/as400/listado';
+import { hayErrorGrave, leerListado, leerRegistroDelTrabajo } from '../../../src/core/as400/listado';
+import type { MensajeTrabajo } from '../../../src/core/as400/listado';
 import {
   MAX_MIEMBROS_POR_DESCARGA,
   extensionDeTipo,
@@ -73,6 +74,18 @@ export function normalizarPeticion(p: PeticionEnvio): PeticionEnvio {
 function texto(r: RespuestaFtp): string {
   const mensaje = r.mensaje.replace(/\s+/g, ' ').trim();
   return mensaje.startsWith(String(r.codigo)) ? mensaje : `${r.codigo} ${mensaje}`;
+}
+
+/**
+ * Como texto, pero conserva las líneas de una respuesta de varias líneas (550-Error occurred... / 550 Cause code
+ * is LBL9001...): cada una en su renglón, sin el código repetido.
+ */
+function textoCompleto(r: RespuestaFtp): string {
+  const lineas = r.mensaje
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\d{3}[- ]/, '').replace(/\s+/g, ' ').trim())
+    .filter((l) => l !== '');
+  return lineas.length <= 1 ? texto(r) : `${r.codigo} ${lineas.join('\n')}`;
 }
 
 const fallo = (r: RespuestaFtp): boolean => r.codigo >= 400;
@@ -181,26 +194,36 @@ export async function ejecutarEnvio(
 
     const comando = comandoCompilacion(p);
     const compilacion = await cl(sesion, comando);
-    pasos.push({ nombre: 'Compilar', ok: !fallo(compilacion), mensaje: `${comando}\n${texto(compilacion)}` });
+    pasos.push({ nombre: 'Compilar', ok: !fallo(compilacion), mensaje: `${comando}\n${textoCompleto(compilacion)}` });
 
     const traido = await traerListados(sesion, spools, anteriores);
     listado = traido.listado;
-    if (traido.viejos.length > 0 && listado === null) {
+    let mensajesTrabajo: MensajeTrabajo[] | undefined;
+    if (listado === null && fallo(compilacion)) {
+      // Sin listado, el registro del trabajo trae el motivo real (LBL9001 y los mensajes que lo explican).
+      const registro = await traerRegistroDelTrabajo(sesion, comando);
+      if (registro.mensajes.length > 0) mensajesTrabajo = registro.mensajes;
+      const porQue =
+        traido.viejos.length > 0
+          ? `El compilador no dejó un listado nuevo (${traido.viejos.join(', ')}): no se muestra el de una compilación anterior.`
+          : `No se pudo traer el listado${traido.motivos.length > 0 ? ` (${traido.motivos.join('; ')})` : ''}.`;
+      pasos.push({
+        nombre: 'Listado del compilador',
+        ok: false,
+        aviso: true,
+        mensaje: mensajesTrabajo
+          ? `${porQue} Se muestran los mensajes del registro del trabajo.`
+          : `${porQue} Tampoco se pudo leer el registro del trabajo${registro.motivo ? ` (${registro.motivo})` : ''}. Revísalo en el AS400 con WRKSPLF.`,
+      });
+    } else if (traido.viejos.length > 0 && listado === null) {
       pasos.push({
         nombre: 'Listado del compilador',
         ok: false,
         aviso: true,
         mensaje: `El compilador no dejó un listado nuevo (${traido.viejos.join(', ')}): no se muestra el de una compilación anterior. Revísalo en el AS400 con WRKSPLF.`,
       });
-    } else if (listado === null && fallo(compilacion)) {
-      pasos.push({
-        nombre: 'Listado del compilador',
-        ok: false,
-        aviso: true,
-        mensaje: 'No se pudo traer el listado. Revísalo en el AS400 con WRKSPLF.',
-      });
     }
-    return terminar(pasos, ruta, listado);
+    return { ...terminar(pasos, ruta, listado), ...(mensajesTrabajo ? { mensajesTrabajo } : {}) };
   } catch (error) {
     pasos.push({ nombre: 'Error', ok: false, mensaje: mensajeError(error) });
     return terminar(pasos, ruta, listado);
@@ -252,12 +275,16 @@ async function traerListados(
   sesion: SesionFtp,
   spools: string[],
   anteriores: Map<string, string | null>,
-): Promise<{ listado: string | null; viejos: string[] }> {
+): Promise<{ listado: string | null; viejos: string[]; motivos: string[] }> {
   const partes: string[] = [];
   const viejos: string[] = [];
+  const motivos: string[] = [];
   for (const spool of spools) {
-    const listado = await traerListado(sesion, spool);
-    if (listado === null) continue;
+    const { texto: listado, motivo } = await traerSpool(sesion, spool);
+    if (listado === null) {
+      if (motivo) motivos.push(`${spool}: ${motivo}`);
+      continue;
+    }
     // Igual al de antes de compilar: es de una compilación anterior.
     if (anteriores.get(spool) === listado) {
       viejos.push(spool);
@@ -266,22 +293,42 @@ async function traerListados(
     partes.push(listado);
     if (spool === 'QSYSPRT' && spools.length > 1 && hayErrorGrave(leerListado(listado))) break;
   }
-  return { listado: partes.length > 0 ? partes.join('\n') : null, viejos };
+  return { listado: partes.length > 0 ? partes.join('\n') : null, viejos, motivos };
 }
 
 /** Copia el último spool con ese nombre a un archivo de QTEMP y lo baja. Si algo falla devuelve null. */
 async function traerListado(sesion: SesionFtp, spool: string): Promise<string | null> {
+  return (await traerSpool(sesion, spool)).texto;
+}
+
+/** Como traerListado, pero con el motivo si no se pudo (la respuesta del servidor al paso que falló). */
+async function traerSpool(sesion: SesionFtp, spool: string): Promise<{ texto: string | null; motivo: string | null }> {
   try {
     const crear = await cl(sesion, comandoCrearArchivoListado());
-    if (fallo(crear) && !/CPF7302|already exists|ya existe/i.test(crear.mensaje)) return null;
+    if (fallo(crear) && !/CPF7302|already exists|ya existe/i.test(crear.mensaje)) return { texto: null, motivo: texto(crear) };
     const copia = await cl(sesion, comandoCopiarListado(spool));
-    if (fallo(copia)) return null;
+    if (fallo(copia)) return { texto: null, motivo: texto(copia) };
     const bytes = await sesion.descargar(RUTA_LISTADO);
     const contenido = iconv.decode(bytes, CODIFICACION_ENVIO).replace(/\r\n/g, '\n').trimEnd();
-    return contenido === '' ? null : contenido;
-  } catch {
-    return null;
+    return contenido === '' ? { texto: null, motivo: 'El spool está vacío.' } : { texto: contenido, motivo: null };
+  } catch (error) {
+    return { texto: null, motivo: mensajeError(error).replace(/\s+/g, ' ').trim() };
   }
+}
+
+/** Spool del registro del trabajo (DSPJOBLOG OUTPUT(*PRINT)). */
+const SPOOL_REGISTRO = 'QPJOBLOG';
+
+/**
+ * El registro del trabajo FTP (donde corrió la compilación) desde el comando de compilación: trae el motivo real
+ * cuando el compilador no dejó listado (por ejemplo LBL9001 «Programa no creado» y los mensajes anteriores).
+ */
+async function traerRegistroDelTrabajo(sesion: SesionFtp, comando: string): Promise<{ mensajes: MensajeTrabajo[]; motivo: string | null }> {
+  const imprimir = await cl(sesion, 'DSPJOBLOG OUTPUT(*PRINT)');
+  if (fallo(imprimir)) return { mensajes: [], motivo: texto(imprimir) };
+  const r = await traerSpool(sesion, SPOOL_REGISTRO);
+  if (r.texto === null) return { mensajes: [], motivo: r.motivo };
+  return { mensajes: leerRegistroDelTrabajo(r.texto, comando.split(/\s+/)[0]), motivo: null };
 }
 
 /** Abre una sesión y la cierra, para comprobar servidor, usuario y contraseña. */

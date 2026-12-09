@@ -28,6 +28,14 @@ export interface CampoGuardado {
   agregar: { tipo: ValorAuto['tipo']; valor: string };
   modificar: { tipo: ValorAuto['tipo']; valor: string };
   ajuste: string;
+  /** Página del detalle donde va el campo (1 a 9); vacío = se reparte solo. */
+  pagina: string;
+  /** Orden de la columna en la lista (1 = la primera de la izquierda); vacío = después de las numeradas, en el orden de la tabla. */
+  ordenLista?: string;
+  /** Texto largo que no va en el detalle: se ve aparte, en un subfile de solo lectura (opción 7 de la lista). */
+  largo?: boolean;
+  /** Campo de la llave con el que se posiciona la lista (sin indicar: los que quepan). */
+  posicion?: boolean;
   ayudaParrafo: string;
   ayudaPrograma: string;
   requerido: RequeridoCampo;

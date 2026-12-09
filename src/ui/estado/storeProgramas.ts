@@ -4,16 +4,30 @@
  */
 import { create } from 'zustand';
 import { leerListado } from '@core/as400/listado';
-import type { MensajeListado } from '@core/as400/listado';
+import type { MensajeListado, MensajeTrabajo } from '@core/as400/listado';
 import { afinarTipoPorTexto, infoDeArchivo, infoDeTipo, miembroDeArchivo, tipoSeDeduceDelTexto } from '@core/fuentes/lenguaje';
 import type { InfoTipoPrograma } from '@core/fuentes/lenguaje';
 import { confirmarDescarte } from './descartar';
 import { useConjuntoCrud } from './conjuntoCrud';
+import { useGeneraciones } from './storeGeneraciones';
+import type { GeneracionPrograma } from '@core/generador/generaciones';
 import { vigilarCarpeta } from './vigilancia';
 
 const CODIFICACION = 'windows-1252';
 /** Más de estos archivos .TXT no se leen al abrir la carpeta para ver si llevan SQL: el tipo se afina al abrir cada uno. */
 const MAX_ARCHIVOS_A_REVISAR = 300;
+
+/** Cómo se generó un programa: lo que se recuerda para volver a ver las relaciones, agregar archivos y regenerar. */
+export type DatosGeneracion = Omit<GeneracionPrograma, 'actualizada'>;
+
+/** Lo que se recuerda de cómo se generó el programa de ese miembro, si se generó con archivos. */
+async function generacionGuardada(miembro: string): Promise<DatosGeneracion | null> {
+  await useGeneraciones.getState().cargar();
+  const g = useGeneraciones.getState().de(miembro);
+  if (!g) return null;
+  const { actualizada: _a, ...datos } = g;
+  return datos;
+}
 
 export interface ArchivoPrograma {
   nombre: string;
@@ -40,6 +54,8 @@ interface EstadoProgramas {
   ruta: string | null;
   origen: OrigenPrograma;
   modificado: boolean;
+  /** Cómo se generó el programa abierto (archivos, modos y relaciones), si salió de «Nuevo programa». */
+  generacion: DatosGeneracion | null;
 
   /** Mensajes de la última compilación y su listado. */
   mensajes: MensajeListado[];
@@ -52,13 +68,15 @@ interface EstadoProgramas {
   cargarArchivo: (a: ArchivoPrograma) => Promise<void>;
   nuevo: (tipo: string, miembro: string) => void;
   /** Abre como nuevo (sin guardar) un programa ya generado, por ejemplo desde una pantalla. */
-  abrirGenerado: (texto: string, tipo: string, miembro: string) => boolean;
+  abrirGenerado: (texto: string, tipo: string, miembro: string, generacion?: DatosGeneracion) => boolean;
+  /** Reemplaza el texto del programa abierto por uno regenerado (el archivo y el miembro siguen siendo los mismos). */
+  reemplazarGenerado: (texto: string, generacion: DatosGeneracion) => void;
   /** Abre el programa del último CRUD generado (con lo que se haya editado). */
   abrirDelCrud: () => boolean;
   cambiarTexto: (texto: string) => void;
   cambiarTipo: (tipo: string) => void;
   cambiarMiembro: (miembro: string) => void;
-  registrarCompilacion: (listado: string | null) => void;
+  registrarCompilacion: (listado: string | null, delTrabajo?: MensajeTrabajo[]) => void;
   irALinea: (linea: number, columna?: number) => void;
   marcarGuardado: () => void;
   establecerRuta: (ruta: string) => void;
@@ -73,6 +91,7 @@ const sinPrograma = {
   ruta: null,
   origen: 'nuevo' as OrigenPrograma,
   modificado: false,
+  generacion: null as DatosGeneracion | null,
   mensajes: [],
   listado: null,
 };
@@ -161,6 +180,7 @@ export const useProgramas = create<EstadoProgramas>((set, get) => ({
         nombreArchivo: a.nombre,
         ruta: a.ruta,
         origen: 'archivo',
+        generacion: await generacionGuardada(a.miembro),
         error: null,
       });
     } catch (e) {
@@ -184,12 +204,23 @@ export const useProgramas = create<EstadoProgramas>((set, get) => ({
     });
   },
 
-  abrirGenerado: (texto, tipo, miembro) => {
+  abrirGenerado: (texto, tipo, miembro, generacion) => {
     const info = infoDeTipo(tipo);
     if (!info) return false;
     if (!confirmarDescarte(get().modificado, 'el programa actual')) return false;
-    set({ ...sinPrograma, texto, info, miembro: miembro.trim().toUpperCase(), origen: 'nuevo', modificado: true, error: null });
+    const nombre = miembro.trim().toUpperCase();
+    set({ ...sinPrograma, texto, info, miembro: nombre, origen: 'nuevo', modificado: true, generacion: generacion ? { ...generacion, miembro: nombre } : null, error: null });
+    if (generacion) void useGeneraciones.getState().guardar({ ...generacion, miembro: nombre });
     return true;
+  },
+
+  reemplazarGenerado: (texto, generacion) => {
+    const info = infoDeTipo(generacion.tipo);
+    const s = get();
+    if (!info || s.texto === null) return;
+    const g = { ...generacion, miembro: s.miembro };
+    set({ texto, info, generacion: g, modificado: s.origen !== 'crud', error: null });
+    void useGeneraciones.getState().guardar(g);
   },
 
   abrirDelCrud: () => {
@@ -222,7 +253,20 @@ export const useProgramas = create<EstadoProgramas>((set, get) => ({
 
   cambiarMiembro: (miembro) => set({ miembro: miembro.trim().toUpperCase().slice(0, 10) }),
 
-  registrarCompilacion: (listado) => set({ listado, mensajes: listado ? leerListado(listado) : [] }),
+  registrarCompilacion: (listado, delTrabajo = []) =>
+    set({
+      listado,
+      mensajes: [
+        ...(listado ? leerListado(listado) : []),
+        ...delTrabajo.map((m) => ({
+          id: m.id,
+          gravedad: m.gravedad,
+          nivel: m.nivel,
+          linea: null,
+          texto: `Registro del trabajo, ${m.id}: ${m.texto}`,
+        })),
+      ],
+    }),
 
   irALinea: (linea, columna = 1) => set((s) => ({ irA: { linea, columna, n: (s.irA?.n ?? 0) + 1 } })),
 

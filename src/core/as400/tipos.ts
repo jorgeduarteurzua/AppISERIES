@@ -80,6 +80,11 @@ export interface ResultadoEnvio {
   listado: string | null;
   /** Ruta IFS del miembro enviado. */
   rutaMiembro: string;
+  /**
+   * Si la compilación falló sin listado: los mensajes del registro del trabajo (DSPJOBLOG) desde el comando de
+   * compilación, con el motivo real (por ejemplo LBL9001 y los que lo explican).
+   */
+  mensajesTrabajo?: Array<{ id: string; tipo: string; gravedad: number; nivel: 'info' | 'aviso' | 'error'; texto: string }>;
 }
 
 /** Destino que se recuerda entre sesiones. */

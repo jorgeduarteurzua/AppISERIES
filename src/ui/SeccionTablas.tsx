@@ -12,6 +12,8 @@ import { BotonesGuardar } from './componentes/BotonesGuardar';
 import { guardarTabla } from './estado/guardado';
 import { BotonAs400 } from './as400/BotonAs400';
 import { AccionesFuentes } from './componentes/AccionesFuentes';
+import { BotonEliminarFila } from './componentes/BotonEliminarFila';
+import { eliminarTabla } from './estado/eliminar';
 import { DialogoCrud } from './tablas/DialogoCrud';
 import { PanelIndices } from './tablas/PanelIndices';
 import { fuentesDeTabla } from './estado/fuentesEnvio';
@@ -226,6 +228,7 @@ export function SeccionTablas() {
                   >
                     <span className="archivo-nombre">{a.clave}</span>
                     <span className={`etq etq-${a.tipo.toLowerCase()}`}>{a.tipo}</span>
+                    <BotonEliminarFila nombre={a.nombre} alEliminar={() => void eliminarTabla(a)} />
                   </li>
                 ))}
               </ul>

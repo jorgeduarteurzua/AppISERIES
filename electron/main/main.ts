@@ -2,8 +2,8 @@ import { app, BrowserWindow, Menu, ipcMain, dialog, safeStorage, shell } from 'e
 import type { MenuItemConstructorOptions } from 'electron';
 import { ENLACES_PERMITIDOS, REPOSITORIO } from '../../src/core/acerca';
 import type { SeccionAyuda } from '../../src/core/acerca';
-import { join, resolve } from 'node:path';
-import { access, readFile, readdir, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { access, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
 import iconv from 'iconv-lite';
 import { CODIFICACION_FUENTES, archivosValidos, escribirFuenteConCopia } from './escritura';
@@ -11,6 +11,7 @@ import { abrirSesionBasicFtp } from './as400/clienteFtp';
 import { AlmacenConexion } from './as400/configuracion';
 import { registrarIpcAs400 } from './as400/ipc';
 import { AlmacenRelaciones, registrarIpcRelaciones } from './relaciones';
+import { AlmacenGeneraciones, registrarIpcGeneraciones } from './generaciones';
 
 // main se compila a CommonJS (.cjs), por lo que __dirname está disponible de
 // forma nativa. No se usa import.meta.url (que solo existe en ESM).
@@ -34,6 +35,28 @@ function clave(ruta: string): string {
 
 function autorizar(ruta: string): void {
   rutasAutorizadas.add(clave(ruta));
+}
+
+/**
+ * Última carpeta que el usuario eligió en un diálogo. Desde Electron 43 los diálogos parten en Descargas si no
+ * se les da `defaultPath`; así se conserva lo que hacía el sistema (recordar la última carpeta), también al reiniciar.
+ */
+let ultimaCarpeta: string | undefined;
+const rutaUltimaCarpeta = (): string => join(app.getPath('userData'), 'ultima-carpeta.json');
+
+async function cargarUltimaCarpeta(): Promise<void> {
+  try {
+    const datos = JSON.parse(await readFile(rutaUltimaCarpeta(), 'utf-8')) as { carpeta?: unknown };
+    if (typeof datos.carpeta === 'string' && datos.carpeta !== '') ultimaCarpeta = datos.carpeta;
+  } catch {
+    // Sin archivo o dañado: los diálogos parten en Descargas.
+  }
+}
+
+/** Recuerda la carpeta elegida (o la que contiene el archivo elegido). */
+function recordarCarpeta(ruta: string, esCarpeta: boolean): void {
+  ultimaCarpeta = esCarpeta ? ruta : dirname(ruta);
+  void writeFile(rutaUltimaCarpeta(), JSON.stringify({ carpeta: ultimaCarpeta }), 'utf-8').catch(() => undefined);
 }
 /** Carpetas que la interfaz listó (las únicas que se pueden vigilar) y sus vigilantes. */
 const carpetasListadas = new Set<string>();
@@ -147,13 +170,16 @@ async function leerFuente(ruta: string, codificacion: string): Promise<string> {
 function registrarIpc(): void {
   // Relaciones entre archivos: un catálogo para toda la aplicación, en los datos del usuario.
   registrarIpcRelaciones(ipcMain, new AlmacenRelaciones(join(app.getPath('userData'), 'relaciones.json')));
+  // Cómo se generó cada programa nuevo (archivos, modos y relaciones), para poder regenerarlo.
+  registrarIpcGeneraciones(ipcMain, new AlmacenGeneraciones(join(app.getPath('userData'), 'generaciones.json')));
   // Conexión al AS400: la contraseña se cifra con el sistema (DPAPI en Windows).
   registrarIpcAs400(
     ipcMain,
     new AlmacenConexion(join(app.getPath('userData'), 'conexion-as400.json'), {
-      disponible: () => safeStorage.isEncryptionAvailable(),
-      cifrar: (texto) => safeStorage.encryptString(texto).toString('base64'),
-      descifrar: (base64) => safeStorage.decryptString(Buffer.from(base64, 'base64')),
+      // API asíncrona: la síncrona está en desuso desde Electron 45. Lee lo cifrado con la anterior.
+      disponible: () => safeStorage.isAsyncEncryptionAvailable(),
+      cifrar: async (texto) => (await safeStorage.encryptStringAsync(texto)).toString('base64'),
+      descifrar: async (base64) => (await safeStorage.decryptStringAsync(Buffer.from(base64, 'base64'))).result,
     }),
     abrirSesionBasicFtp,
     {
@@ -162,8 +188,11 @@ function registrarIpc(): void {
         const r = await dialog.showOpenDialog(mainWindow, {
           title: 'Carpeta donde dejar los fuentes que se traen del AS400',
           properties: ['openDirectory', 'createDirectory'],
+          defaultPath: ultimaCarpeta,
         });
-        return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];
+        if (r.canceled || r.filePaths.length === 0) return null;
+        recordarCarpeta(r.filePaths[0], true);
+        return r.filePaths[0];
       },
       destino: (carpeta) => ({
         carpeta,
@@ -199,8 +228,10 @@ function registrarIpc(): void {
     if (!mainWindow) return null;
     const resultado = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
+      defaultPath: ultimaCarpeta,
     });
     if (resultado.canceled || resultado.filePaths.length === 0) return null;
+    recordarCarpeta(resultado.filePaths[0], true);
     return resultado.filePaths[0];
   });
 
@@ -209,6 +240,7 @@ function registrarIpc(): void {
     if (!mainWindow) return null;
     const resultado = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile', 'multiSelections'],
+      defaultPath: ultimaCarpeta,
       filters: [
         { name: 'Fuentes DDS', extensions: ['txt', 'dspf', 'pf', 'lf', 'dds'] },
         { name: 'Todos los archivos', extensions: ['*'] },
@@ -216,6 +248,7 @@ function registrarIpc(): void {
     });
     if (resultado.canceled) return null;
     resultado.filePaths.forEach(autorizar);
+    if (resultado.filePaths.length > 0) recordarCarpeta(resultado.filePaths[0], false);
     return resultado.filePaths;
   });
 
@@ -278,7 +311,7 @@ function registrarIpc(): void {
     async (_evento, texto: string, nombreSugerido: string, codificacion = CODIFICACION_FUENTES) => {
       if (!mainWindow) return null;
       const resultado = await dialog.showSaveDialog(mainWindow, {
-        defaultPath: nombreSugerido,
+        defaultPath: ultimaCarpeta && typeof nombreSugerido === 'string' ? join(ultimaCarpeta, nombreSugerido) : nombreSugerido,
         filters: [
           {
             name: 'Fuentes (DDS, SQL, COBOL, CL, RPG)',
@@ -288,6 +321,7 @@ function registrarIpc(): void {
         ],
       });
       if (resultado.canceled || !resultado.filePath) return null;
+      recordarCarpeta(resultado.filePath, false);
       await escribirFuenteConCopia(resultado.filePath, texto, codificacion);
       autorizar(resultado.filePath);
       return resultado.filePath;
@@ -303,10 +337,11 @@ function registrarIpc(): void {
     const resultado = await dialog.showOpenDialog(mainWindow, {
       title: 'Carpeta donde guardar los fuentes',
       properties: ['openDirectory', 'createDirectory'],
-      defaultPath: typeof carpetaSugerida === 'string' && carpetaSugerida !== '' ? carpetaSugerida : undefined,
+      defaultPath: typeof carpetaSugerida === 'string' && carpetaSugerida !== '' ? carpetaSugerida : ultimaCarpeta,
     });
     if (resultado.canceled || resultado.filePaths.length === 0) return null;
     const carpeta = resultado.filePaths[0];
+    recordarCarpeta(carpeta, true);
     const rutas: string[] = [];
     const copias: string[] = [];
     for (const a of lista) {
@@ -319,6 +354,17 @@ function registrarIpc(): void {
     return { carpeta, rutas, copias };
   });
 
+  // Eliminar un fuente: va a la papelera de Windows (se puede recuperar). Solo archivos que la
+  // aplicación listó, abrió o guardó. La interfaz ya pidió la confirmación.
+  ipcMain.handle('fs:eliminarFuente', async (_evento, ruta: unknown) => {
+    if (typeof ruta !== 'string' || ruta === '') throw new Error('La ruta del archivo no es válida.');
+    if (!rutasAutorizadas.has(clave(ruta))) throw new Error('Ese archivo no se abrió desde la aplicación: no se elimina.');
+    if (!(await stat(ruta)).isFile()) throw new Error('Solo se eliminan archivos.');
+    await shell.trashItem(resolve(ruta));
+    rutasAutorizadas.delete(clave(ruta));
+    return true;
+  });
+
   // Leer una fuente con una codificación concreta (Windows-1252 por defecto).
   ipcMain.handle(
     'fs:leerFuente',
@@ -328,7 +374,8 @@ function registrarIpc(): void {
   );
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await cargarUltimaCarpeta();
   registrarIpc();
   crearMenu();
   createWindow();

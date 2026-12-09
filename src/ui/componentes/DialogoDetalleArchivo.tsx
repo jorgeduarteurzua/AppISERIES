@@ -32,7 +32,7 @@ export function DialogoDetalleArchivo({ onCerrar }: { onCerrar: () => void }) {
       const nombre = r.pantalla.registros.find((x) => x.id === r.registroId)?.nombre ?? '';
       const avisos = r.avisos.length > 0 ? ` Atención: ${r.avisos.join(' ')}` : '';
       useGuardado.setState({
-        mensaje: `Detalle ${nombre} agregado (${r.agregados.length - 1} campos). En 5=Consultar los campos se protegen con el indicador ${r.indicadorProteccion}.${avisos}`,
+        mensaje: `Detalle ${r.paginas.length > 1 ? `${r.paginas.join(', ')} agregado (${r.paginas.length} páginas: AvPag y RePag pasan de una a otra; déjelas seguidas en la pantalla)` : `${nombre} agregado`} (${r.agregados.length - 1} campos). En 5=Consultar los campos se protegen con el indicador ${r.indicadorProteccion}.${avisos}`,
         tipo: r.avisos.length > 0 ? 'error' : 'ok',
       });
       onCerrar();

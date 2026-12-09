@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hayErrorGrave, leerListado, lineaDeSecuencia, nivelDeGravedad } from './listado';
+import { hayErrorGrave, leerListado, leerRegistroDelTrabajo, lineaDeSecuencia, nivelDeGravedad } from './listado';
 
 // Listados copiados de los spool reales (recortados).
 const SQL = `5770ST1 V7R5M0 220415             Crear Programa COBOL SQL           TABLA1P                20/11/26 07:07:17        Pagina
@@ -99,6 +99,31 @@ describe('leerListado', () => {
 
   it('un texto cualquiera no da mensajes', () => {
     expect(leerListado('Hola\n  123 algo\nCPF9999 no es un mensaje de listado')).toEqual([]);
+  });
+});
+
+const JOBLOG = `5770SS1 V7R3M0 160422                 Registro del trabajo
+ CPF1124    Informativo   00   05/11/26  09:00:00,100  QWTPIIPP   QSYS   *EXT   QWTPIIPP   QSYS   *EXT
+                                     Mensaje . . . . :   Trabajo iniciado.
+ *NONE      Solicitud          05/11/26  10:21:50,000  QCMD       QSYS   0001   QCMD       QSYS   0001
+                                     Mensaje . . . . :   -CRTSQLCBL PGM(MILIB/PRU) SRCFILE(MILIB/QCBLSRC)
+ SQL0204    Diagnóstico   30   05/11/26  10:21:51,000  QSQCRT     QSYS   *STMT  QSQCRT     QSYS   *STMT
+                                     Mensaje . . . . :   PRU de tipo *FILE no encontrado.
+ LBL9001    Escape        40   05/11/26  10:21:52,000  QLNCCPB    QSYS   *STMT  QCMD       QSYS   0001
+                                     Mensaje . . . . :   El programa no se ha creado.
+                                       Causa . . . . . :   Falló.`;
+
+describe('leerRegistroDelTrabajo', () => {
+  it('toma los mensajes desde el último pedido del comando', () => {
+    const m = leerRegistroDelTrabajo(JOBLOG, 'CRTSQLCBL');
+    expect(m.map((x) => [x.id, x.gravedad])).toEqual([['*NONE', 0], ['SQL0204', 30], ['LBL9001', 40]]);
+    expect(m[2].texto).toBe('El programa no se ha creado.');
+    expect(m[2].nivel).toBe('error');
+  });
+
+  it('sin el comando devuelve los últimos', () => {
+    expect(leerRegistroDelTrabajo(JOBLOG, 'CRTCBLPGM')).toHaveLength(4);
+    expect(leerRegistroDelTrabajo(JOBLOG, undefined, 2).map((x) => x.id)).toEqual(['SQL0204', 'LBL9001']);
   });
 });
 

@@ -64,7 +64,8 @@ describe('pantalla construida desde cero', () => {
       columna: 16,
       longitud: 6,
       decimales: 0,
-      tipoDato: 'S',
+      // Con EDTCDE el tipo es Y (numérico editado): con S el AS400 da CPD7554.
+      tipoDato: 'Y',
       uso: 'ambos',
     });
     p = actualizarElemento(c1.pantalla, mant.id, c1.elementoId, {
@@ -115,7 +116,7 @@ describe('pantalla construida desde cero', () => {
     expect(dds).toContain("CF03(03 'Salir')");
     expect(dds).toMatch(/R MANT\s+WINDOW\(2 2 20 74\)/);
     expect(dds).toContain('*BOTTOM');
-    expect(dds).toContain('     A            CODCLI         6S 0B  2 16EDTCDE(Z)');
+    expect(dds).toContain('     A            CODCLI         6Y 0B  2 16EDTCDE(Z)');
     expect(dds).toContain('     A            ULTIMO        10A  H');
     for (const l of lineas) expect(l.length).toBeLessThanOrEqual(80);
   });

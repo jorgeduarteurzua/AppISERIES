@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { camposPorNombre } from '@core/relaciones/clasificar';
 import type { Candidata, Pareja } from '@core/relaciones/diagrama';
 import { OPERADORES_FILTRO } from '@core/relaciones/modelo';
-import type { CatalogoTablas, FiltroRelacion, OperadorFiltro, ParCampos } from '@core/relaciones/modelo';
+import type { CatalogoTablas, FiltroRelacion, LecturaRelacion, OperadorFiltro, ParCampos } from '@core/relaciones/modelo';
 
 interface Props {
   pareja: Pareja | null;
@@ -17,7 +17,9 @@ interface Props {
   alQuitarPar: (indice: number) => void;
   alAgregarFiltro: (filtro: FiltroRelacion) => void;
   alQuitarFiltro: (indice: number) => void;
-  alInvertir: () => void;
+  /** Pasa el otro archivo a ser el padre (el que ya está leído). */
+  alCambiarPadre: () => void;
+  alCambiarLectura: (lectura: LecturaRelacion) => void;
   alGuardar: () => void;
   alQuitarGuardada: () => void;
   alDescartar: () => void;
@@ -61,7 +63,8 @@ export function PanelRelacion({
   alQuitarPar,
   alAgregarFiltro,
   alQuitarFiltro,
-  alInvertir,
+  alCambiarPadre,
+  alCambiarLectura,
   alGuardar,
   alQuitarGuardada,
   alDescartar,
@@ -90,6 +93,8 @@ export function PanelRelacion({
   }
 
   const c = pareja.clasificacion;
+  /** Lo elegido; sin elegir, lo que dicen las llaves. */
+  const lectura: LecturaRelacion = rel.lectura ?? (c.cardinalidad === '1:1' ? 'uno' : 'varios');
   const errores = c.problemas.filter((p) => p.nivel === 'error');
   const camposFiltro = filtroEn === 'origen' ? camposOrigen : camposDestino;
   const campoFiltro = camposFiltro.includes(filtroCampo) ? filtroCampo : (camposFiltro[0] ?? '');
@@ -102,8 +107,13 @@ export function PanelRelacion({
         {rel.origen} <span aria-hidden="true">→</span> {rel.destino}
       </h4>
       <p className="rel-panel-resumen">
-        <strong>{c.cardinalidad}</strong>, {TEXTO_ACCESO[c.acceso]}
-        {c.llaveUsada.length > 0 ? ` (${c.llaveUsada.join(', ')})` : ''}.
+        <strong>{lectura === 'uno' ? '1:1' : '1:N'}</strong>: con {rel.origen} leído, de {rel.destino} se lee{' '}
+        {lectura === 'uno' ? 'un registro' : 'cada registro que coincide'}.
+        <br />
+        <span className="tenue">
+          Por las llaves: {c.cardinalidad}, {TEXTO_ACCESO[c.acceso]}
+          {c.llaveUsada.length > 0 ? ` (${c.llaveUsada.join(', ')})` : ''}.
+        </span>
       </p>
       <p className="tenue">{textoOrigen(pareja.elegida)}</p>
 
@@ -122,6 +132,24 @@ export function PanelRelacion({
           {mensaje}
         </p>
       )}
+
+      <h5>Cómo se lee</h5>
+      <div className="rel-agregar rel-lectura">
+        <label>
+          Archivo padre (ya leído){' '}
+          <select aria-label="Archivo padre" className="form-entrada" value={rel.origen} onChange={(e) => e.target.value !== rel.origen && alCambiarPadre()}>
+            <option value={rel.origen}>{rel.origen}</option>
+            <option value={rel.destino}>{rel.destino}</option>
+          </select>
+        </label>
+        <label>
+          De {rel.destino} se lee{' '}
+          <select aria-label="Lectura del archivo hijo" className="form-entrada" value={lectura} onChange={(e) => alCambiarLectura(e.target.value as LecturaRelacion)}>
+            <option value="uno">Un registro (1:1)</option>
+            <option value="varios">Varios registros (1:N)</option>
+          </select>
+        </label>
+      </div>
 
       <h5>Campos que se igualan</h5>
       <ul className="rel-lista" aria-label="Pares de campos">
@@ -205,9 +233,6 @@ export function PanelRelacion({
       </div>
 
       <div className="rel-acciones">
-        <button type="button" className="boton-secundario" onClick={alInvertir} title="Leer ahora desde el otro archivo">
-          Invertir dirección
-        </button>
         <button type="button" onClick={alGuardar} disabled={errores.length > 0 || (guardada && !conCambios)} title={errores.length > 0 ? 'Corrija los errores para guardarla' : 'Guardarla para usarla en otros programas'}>
           {guardada && !conCambios ? 'Guardada' : 'Guardar relación'}
         </button>

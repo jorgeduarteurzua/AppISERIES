@@ -153,14 +153,35 @@ describe('diagrama de relaciones', () => {
     expect((screen.getByRole('button', { name: 'Guardar relación' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('invertir cambia la dirección y la forma de leer', () => {
+  it('elegir el otro archivo como padre cambia la dirección y la forma de leer', () => {
     abrir();
-    clic('Invertir dirección');
+    fireEvent.change(screen.getByLabelText('Archivo padre'), { target: { value: 'CLIENTES' } });
     expect(within(panel()).getByRole('heading', { level: 4 }).textContent).toMatch(/CLIENTES\s*→\s*MOVIM/);
     expect(panel().textContent).toMatch(/sin ruta de acceso nativa/);
     expect(panel().textContent).toMatch(/no es el comienzo de la llave de MOVIM/);
-    clic('Invertir dirección');
+    fireEvent.change(screen.getByLabelText('Archivo padre'), { target: { value: 'MOVIM' } });
     expect(within(panel()).getByRole('heading', { level: 4 }).textContent).toMatch(/MOVIM\s*→\s*CLIENTES/);
+  });
+
+  it('se elige si del hijo se lee un registro o varios, se ve en la línea y se guarda', async () => {
+    abrir();
+    const lectura = screen.getByLabelText('Lectura del archivo hijo') as HTMLSelectElement;
+    expect(lectura.value).toBe('uno');
+    fireEvent.change(lectura, { target: { value: 'varios' } });
+    expect(panel().textContent).toMatch(/1:N: con MOVIM leído, de CLIENTES se lee cada registro que coincide/);
+    expect(panel().textContent).toMatch(/Por las llaves: 1:1/);
+    expect(screen.getByRole('button', { name: 'Relación de MOVIM a CLIENTES: 1:N RUT' })).toBeTruthy();
+    await act(async () => {
+      clic('Guardar relación');
+    });
+    expect(almacen.relaciones[0]).toMatchObject({ origen: 'MOVIM', destino: 'CLIENTES', lectura: 'varios' });
+    // Cambiarla de nuevo y volver a guardar actualiza la misma relación.
+    fireEvent.change(screen.getByLabelText('Lectura del archivo hijo'), { target: { value: 'uno' } });
+    await act(async () => {
+      clic('Guardar relación');
+    });
+    expect(almacen.relaciones).toHaveLength(1);
+    expect(almacen.relaciones[0].lectura).toBe('uno');
   });
 
   it('guarda la relación en el catálogo y después se puede quitar', async () => {

@@ -1894,3 +1894,27 @@ span.problema-aviso {
 .rel-lista li > span {
   min-width: 0;
 }
+
+/* Eliminar un fuente desde su fila: aparece al pasar el mouse o con el foco. */
+.boton-eliminar-fila {
+  flex: 0 0 auto;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  opacity: 0;
+}
+.lista-archivos li:hover .boton-eliminar-fila,
+.lista-archivos li.activo .boton-eliminar-fila,
+.boton-eliminar-fila:focus-visible {
+  opacity: 0.8;
+}
+.boton-eliminar-fila:hover {
+  opacity: 1 !important;
+  background: #b3261e;
+  color: #fff;
+}

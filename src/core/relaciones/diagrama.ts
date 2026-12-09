@@ -243,7 +243,8 @@ function trazar(
 export function rotuloDe(p: Pareja): string {
   const r = p.elegida.relacion;
   const campos = r.pares.map((x) => (x.origen === x.destino ? x.origen : `${x.origen}=${x.destino}`)).join(', ');
-  return `${p.clasificacion.cardinalidad} ${campos}${r.filtros && r.filtros.length > 0 ? ' +filtro' : ''}`;
+  const lectura = r.lectura ? (r.lectura === 'uno' ? '1:1' : '1:N') : p.clasificacion.cardinalidad;
+  return `${lectura} ${campos}${r.filtros && r.filtros.length > 0 ? ' +filtro' : ''}`;
 }
 
 /** Cajas y líneas de los archivos elegidos. Los archivos que no están abiertos en Tablas no se dibujan. */

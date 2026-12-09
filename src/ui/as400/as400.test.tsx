@@ -623,6 +623,79 @@ describe('envío por separado desde el CRUD', () => {
     expect(screen.getByLabelText('Fuente DDS generado').textContent).toContain('CNTFLD(025)');
   });
 
+  it('la página de un campo se manda: el detalle sale en dos páginas, con la llave sin página', async () => {
+    render(<DialogoCrud tabla={tabla} nombre="ASQRY03F" onCerrar={() => undefined} />);
+    expect((screen.getByLabelText('Página de CODEVE') as HTMLInputElement).disabled).toBe(true);
+    const pagina = screen.getByLabelText('Página de DESEVE') as HTMLInputElement;
+    expect(pagina.placeholder).toBe('auto');
+    fireEvent.change(pagina, { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generar' }));
+    const dds = (await screen.findByLabelText('Fuente DDS generado')).textContent ?? '';
+    expect(dds).toContain("'Pagina 2 de 2'");
+    expect(dds).toContain('ROLLUP(42)');
+  });
+
+  it('el orden de las columnas de la lista se elige en «Orden»', async () => {
+    render(<DialogoCrud tabla={tabla} nombre="ASQRY03F" onCerrar={() => undefined} />);
+    // Sin número, la sugerencia es la posición que tendría.
+    expect((screen.getByLabelText('Orden de CODEVE en la lista') as HTMLInputElement).placeholder).toBe('1');
+    fireEvent.change(screen.getByLabelText('Orden de DESEVE en la lista'), { target: { value: '1' } });
+    expect((screen.getByLabelText('Orden de CODEVE en la lista') as HTMLInputElement).placeholder).toBe('2');
+    fireEvent.click(screen.getByRole('button', { name: 'Generar' }));
+    const cobol = await screen.findByLabelText('Fuente DDS generado');
+    expect(cobol).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Programa (COBOL)' }));
+    const texto = screen.getByLabelText('Fuente COBOL generado').textContent ?? '';
+    expect(texto).toMatch(/MOVE DESEVE-SQ TO FL-LINEA\(CANT-FILAS\)\(1:/);
+  });
+
+  it('un texto que no cabe ni solo en una página se propone como texto largo y no impide generar', async () => {
+    const xml = parsearTabla(
+      ['     A          R RXML', '     A            IDTRX         36A', '     A            DETXML     20000A', '     A          K IDTRX'].join('\n') + '\n',
+      'XMLT.pf',
+    );
+    render(<DialogoCrud tabla={xml} nombre="XMLT" onCerrar={() => undefined} />);
+    expect((screen.getByLabelText('Tipo de DETXML') as HTMLSelectElement).value).toBe('largo');
+    expect((screen.getByLabelText('DETXML en el detalle') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText('DETXML en el detalle') as HTMLInputElement).disabled).toBe(true);
+    const generar = screen.getByRole('button', { name: 'Generar' }) as HTMLButtonElement;
+    expect(generar.disabled).toBe(false);
+    fireEvent.click(generar);
+    const dds = (await screen.findByLabelText('Fuente DDS generado')).textContent ?? '';
+    expect(dds).toContain('7=Ver DETXML');
+    expect(dds).toMatch(/R VC01 +SFLCTL\(V01\)/);
+    // Sin el tipo de texto largo, el campo queda fuera y también se genera.
+    fireEvent.change(screen.getByLabelText('Tipo de DETXML'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generar' }));
+    expect(((await screen.findByLabelText('Fuente DDS generado')).textContent ?? '')).not.toContain('VC01');
+  });
+
+  it('con una llave compuesta se elige con qué campos posicionar', async () => {
+    const t3 = parsearTabla(
+      [
+        '     A          R RT3',
+        '     A            TIPREL         3A',
+        '     A            NUMREL         8S 0',
+        '     A            TIPDOC         1A',
+        '     A            NOMBRE        30A',
+        '     A          K TIPREL',
+        '     A          K NUMREL',
+        '     A          K TIPDOC',
+      ].join('\n') + '\n',
+      'T3.pf',
+    );
+    render(<DialogoCrud tabla={t3} nombre="T3" onCerrar={() => undefined} />);
+    // De entrada, todos los de la llave que caben.
+    for (const n of ['TIPREL', 'NUMREL', 'TIPDOC']) expect((screen.getByLabelText(`Posicionar por ${n}`) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText('Posicionar por NOMBRE')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Posicionar por TIPDOC'));
+    fireEvent.click(screen.getByRole('button', { name: 'Generar' }));
+    const dds = (await screen.findByLabelText('Fuente DDS generado')).textContent ?? '';
+    expect(dds).toMatch(/POS1 +3A +B +3/);
+    expect(dds).toMatch(/POS2 +8S 0B +3/);
+    expect(dds).not.toMatch(/POS3 /);
+  });
+
   it('un ajuste que no sirve muestra el motivo', async () => {
     render(<DialogoCrud tabla={tabla} nombre="ASQRY03F" onCerrar={() => undefined} />);
     fireEvent.change(screen.getByLabelText('Tamaño'), { target: { value: '80' } });

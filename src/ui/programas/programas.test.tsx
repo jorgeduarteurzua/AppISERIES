@@ -156,6 +156,18 @@ describe('sección Programas', () => {
     expect(await within(panel).findByText(/después de la columna 72/)).toBeTruthy();
   });
 
+  it('sin listado, los mensajes del registro del trabajo quedan como mensajes sin línea', () => {
+    act(() =>
+      useProgramas.getState().registrarCompilacion(null, [
+        { id: 'LBL9001', tipo: 'Escape', gravedad: 40, nivel: 'error', texto: 'El programa no se ha creado.' },
+      ]),
+    );
+    const m = useProgramas.getState().mensajes;
+    expect(m).toHaveLength(1);
+    expect(m[0]).toMatchObject({ id: 'LBL9001', nivel: 'error', linea: null });
+    expect(m[0].texto).toContain('El programa no se ha creado.');
+  });
+
   it('los mensajes del compilador van a su línea; los generales no tienen línea', async () => {
     await abrirCarpetaYPrograma('PGMERR');
     act(() => useProgramas.getState().registrarCompilacion(LISTADO_CL));
@@ -342,6 +354,51 @@ describe('sección Programas', () => {
       useRelaciones.setState(useRelaciones.getInitialState(), true);
     });
 
+    it('con dos relaciones guardadas entre los mismos archivos marca solo la más usada y lo avisa', async () => {
+      const { crearRelacion } = await import('@core/relaciones/modelo');
+      const { useRelaciones } = await import('../estado/storeRelaciones');
+      const a = crearRelacion('TABLA1', 'MOVIM', [{ origen: 'RUT', destino: 'CUENTA' }], 'usuario');
+      const b = crearRelacion('TABLA1', 'MOVIM', [{ origen: 'RUT', destino: 'CUENTA' }], 'usuario', [{ en: 'destino', campo: 'MONTO', operador: '>', valor: '0' }]);
+      const g = (r: typeof a, usos: number) => ({ ...r, usos, creada: '2026-01-01T00:00:00.000Z', ultimoUso: null });
+      useRelaciones.setState({ guardadas: { version: 1, relaciones: [g(a, 1), g(b, 5)] }, cargadas: true });
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'duprel' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      const casillas = within(dialogo).getAllByLabelText(/Generar lectura de TABLA1 a MOVIM/) as HTMLInputElement[];
+      expect(casillas.map((c) => c.checked)).toEqual([false, true]);
+      expect(within(dialogo).getAllByText(/hay otra relación entre estos archivos/)).toHaveLength(2);
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      const ini = fuente().value.match(/^ {7}INI-MOVIM-DE-TABLA1(-2)?\.$/gm) ?? [];
+      expect(ini).toHaveLength(1);
+      useRelaciones.setState(useRelaciones.getInitialState(), true);
+    });
+
+    it('las relaciones sugeridas sin guardar se listan con un botón para guardarlas y entonces se generan', async () => {
+      const { useRelaciones } = await import('../estado/storeRelaciones');
+      useRelaciones.setState(useRelaciones.getInitialState(), true);
+      const { parsearTabla } = await import('@core/tablas/parserTabla');
+      const CLI = parsearTabla(['     A                                      UNIQUE', '     A          R RCLI', '     A            CODCLI         5S 0', '     A          K CODCLI'].join('\n') + '\n', 'CLI.pf');
+      const PED = parsearTabla(['     A          R RPED', '     A            NUMPED         7S 0', '     A            CODCLI         5S 0', '     A          K NUMPED'].join('\n') + '\n', 'PED.pf');
+      useTablas.setState({ catalogo: { CLI, PED } });
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'sugrel' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir CLI'));
+      fireEvent.click(within(dialogo).getByLabelText('Incluir PED'));
+      const lista = within(dialogo).getByRole('list', { name: 'Relaciones sin guardar' });
+      expect(lista.textContent).toContain('CODCLI');
+      const guardar = within(lista).getByRole('button', { name: /Guardar la relación de/ });
+      await act(async () => {
+        fireEvent.click(guardar);
+      });
+      await waitFor(() => expect(within(dialogo).queryByRole('list', { name: 'Relaciones sin guardar' })).toBeNull());
+      expect(within(dialogo).getAllByLabelText(/Generar lectura de/)).toHaveLength(1);
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(fuente().value).toContain('RECORRER-RELACIONES.');
+      useRelaciones.setState(useRelaciones.getInitialState(), true);
+    });
+
     it('sin relaciones guardadas explica cómo hacerlas y no genera lectura relacionada', async () => {
       const { useRelaciones } = await import('../estado/storeRelaciones');
       useRelaciones.setState(useRelaciones.getInitialState(), true);
@@ -353,6 +410,118 @@ describe('sección Programas', () => {
       expect(within(dialogo).getByText(/Guarde las relaciones en el diagrama/)).toBeTruthy();
       fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
       expect(fuente().value).not.toContain('-DE-');
+    });
+
+    const crearConDosArchivos = async () => {
+      const { crearRelacion } = await import('@core/relaciones/modelo');
+      const { useRelaciones } = await import('../estado/storeRelaciones');
+      const rel = crearRelacion('TABLA1', 'MOVIM', [{ origen: 'RUT', destino: 'CUENTA' }], 'usuario');
+      useRelaciones.setState({ guardadas: { version: 1, relaciones: [{ ...rel, usos: 0, creada: '2026-01-01T00:00:00.000Z', ultimoUso: null }] }, cargadas: true });
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'regprog' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      fireEvent.click(within(dialogo).getByLabelText('Incluir MOVIM'));
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+    };
+
+    it('al cambiar el tipo de un programa generado ofrece volver a generarlo: SQLCBL a CBL pasa los archivos a nativo', async () => {
+      await crearConDosArchivos();
+      expect(fuente().value).toContain('EXEC SQL');
+      const confirmar = vi.fn().mockReturnValue(true);
+      window.confirm = confirmar;
+      fireEvent.change(screen.getByLabelText('Tipo del programa'), { target: { value: 'CBL' } });
+      expect(String(confirmar.mock.calls[0][0])).toContain('perderá');
+      expect(fuente().value).not.toContain('EXEC SQL');
+      expect(fuente().value).toContain('SELECT TABLA1');
+      expect(fuente().value).toContain('INI-MOVIM-DE-TABLA1.');
+      expect(useProgramas.getState().info?.tipo).toBe('CBL');
+      expect(useProgramas.getState().generacion?.archivos.every((a) => a.modo === 'nativo')).toBe(true);
+    });
+
+    it('si no se quiere regenerar, pregunta si cambiar solo el tipo; sin respuesta afirmativa el tipo no cambia', async () => {
+      await crearConDosArchivos();
+      const antes = fuente().value;
+      const confirmar = vi.fn().mockReturnValue(false);
+      window.confirm = confirmar;
+      fireEvent.change(screen.getByLabelText('Tipo del programa'), { target: { value: 'CBL' } });
+      expect(confirmar).toHaveBeenCalledTimes(2);
+      expect(useProgramas.getState().info?.tipo).toBe('SQLCBL');
+      expect(fuente().value).toBe(antes);
+      // Solo el tipo: el texto queda igual.
+      window.confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+      fireEvent.change(screen.getByLabelText('Tipo del programa'), { target: { value: 'CBL' } });
+      expect(useProgramas.getState().info?.tipo).toBe('CBL');
+      expect(fuente().value).toBe(antes);
+    });
+
+    it('un programa sin archivos cambia de tipo sin preguntar', () => {
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Nuevo programa…' }));
+      const dialogo = screen.getByRole('dialog', { name: 'Nuevo programa' });
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'vacio' } });
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      const confirmar = vi.fn();
+      window.confirm = confirmar;
+      fireEvent.change(screen.getByLabelText('Tipo del programa'), { target: { value: 'CBL' } });
+      expect(confirmar).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Archivos y relaciones…' })).toBeNull();
+    });
+
+    it('«Archivos y relaciones…» muestra lo que se eligió, deja agregar un archivo y regenera tras confirmar', async () => {
+      await cargarCatalogo();
+      const dialogo = abrirFormulario();
+      fireEvent.change(within(dialogo).getByRole('textbox'), { target: { value: 'regprog' } });
+      fireEvent.click(within(dialogo).getByLabelText('Incluir TABLA1'));
+      fireEvent.click(within(dialogo).getByRole('button', { name: 'Crear' }));
+      expect(fuente().value).not.toContain('LEER-MOVIM.');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Archivos y relaciones…' }));
+      const form = screen.getByRole('dialog', { name: 'Archivos y relaciones del programa' });
+      expect((within(form).getByLabelText('Incluir TABLA1') as HTMLInputElement).checked).toBe(true);
+      expect((within(form).getByLabelText('Incluir MOVIM') as HTMLInputElement).checked).toBe(false);
+      fireEvent.click(within(form).getByLabelText('Incluir MOVIM'));
+
+      const confirmar = vi.fn().mockReturnValue(false);
+      window.confirm = confirmar;
+      fireEvent.click(within(form).getByRole('button', { name: 'Regenerar' }));
+      expect(String(confirmar.mock.calls[0][0])).toContain('perderá');
+      expect(fuente().value).not.toContain('LEER-MOVIM.');
+      expect(screen.getByRole('dialog', { name: 'Archivos y relaciones del programa' })).toBeTruthy();
+
+      window.confirm = () => true;
+      fireEvent.click(within(form).getByRole('button', { name: 'Regenerar' }));
+      expect(screen.queryByRole('dialog', { name: 'Archivos y relaciones del programa' })).toBeNull();
+      expect(fuente().value).toContain('LEER-MOVIM.');
+      expect(useProgramas.getState().generacion?.archivos.map((a) => a.nombre)).toEqual(['MOVIM', 'TABLA1']);
+    });
+
+    it('al regenerar, si falta un archivo en Tablas lo dice y no deja regenerar', async () => {
+      await crearConDosArchivos();
+      useTablas.setState({ catalogo: {} });
+      fireEvent.click(screen.getByRole('button', { name: 'Archivos y relaciones…' }));
+      const form = screen.getByRole('dialog', { name: 'Archivos y relaciones del programa' });
+      expect(within(form).getByRole('alert').textContent).toContain('Faltan en Tablas: MOVIM, TABLA1');
+      expect((within(form).getByRole('button', { name: 'Regenerar' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('«Eliminar» en la lista de programas pide confirmación y manda el archivo a la papelera', async () => {
+      const eliminarFuente = vi.fn().mockResolvedValue(true);
+      (api as Record<string, unknown>).eliminarFuente = eliminarFuente;
+      render(<SeccionProgramas />);
+      fireEvent.click(screen.getByRole('button', { name: 'Abrir carpeta…' }));
+      await screen.findByText('TABLA1P');
+      window.confirm = vi.fn().mockReturnValue(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Eliminar TABLA1P.sqlcbl' }));
+      expect(eliminarFuente).not.toHaveBeenCalled();
+      window.confirm = () => true;
+      // Tras eliminarlo, la carpeta ya no lo lista.
+      const listar = api.listarCarpeta as ReturnType<typeof vi.fn>;
+      const actuales = (await listar.mock.results[0].value) as Array<{ nombre: string }>;
+      listar.mockResolvedValue(actuales.filter((a) => a.nombre !== 'TABLA1P.sqlcbl'));
+      fireEvent.click(screen.getByRole('button', { name: 'Eliminar TABLA1P.sqlcbl' }));
+      await waitFor(() => expect(eliminarFuente).toHaveBeenCalledWith('C:/fuentes/TABLA1P.sqlcbl'));
+      await waitFor(() => expect(screen.queryByText('TABLA1P')).toBeNull());
     });
 
     it('en un tipo sin SQL todos los archivos son nativos y el modo no se puede cambiar', async () => {

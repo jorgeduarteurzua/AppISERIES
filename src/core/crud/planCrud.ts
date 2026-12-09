@@ -105,7 +105,7 @@ export interface OpcionesCrud {
   ancho?: AnchoPantallaCrud;
   /** Teclas de función. Por defecto, TECLAS_POR_DEFECTO. */
   teclas?: TeclaCrud[];
-  /** Campos de la lista. Si falta, entran todos los del detalle que caben. */
+  /** Campos de la lista, en el orden de las columnas (de izquierda a derecha). Si falta, entran los del detalle que caben. */
   camposLista?: string[];
   /** Campos del detalle. Si falta, entran todos los que caben. */
   camposDetalle?: string[];
@@ -127,6 +127,21 @@ export interface OpcionesCrud {
   valoresAlAgregar?: Record<string, ValorAuto>;
   /** Valor de los campos que no están en el detalle al modificar un registro. */
   valoresAlModificar?: Record<string, ValorAuto>;
+  /**
+   * Página del detalle de cada campo (de 1 a 9). Sin indicar, los campos se reparten solos en el orden de
+   * la tabla. Las llaves están en todas las páginas, así que no se pueden mover.
+   */
+  paginasCampos?: Record<string, number>;
+  /**
+   * Campos de texto largo que no van en el detalle: se ven aparte, en un subfile de solo lectura, con una opción
+   * de la lista (7, 8 y 9, en este orden) que se llama «Ver» y el encabezado del campo.
+   */
+  camposTextoLargo?: string[];
+  /**
+   * Campos de la llave para posicionar la lista, desde el comienzo de la llave y en su orden (por ejemplo TIPREL y
+   * NUMREL). Sin indicar, todos los de la llave que quepan en la línea. Vacío, la lista no tiene posicionador.
+   */
+  camposPosicion?: string[];
   /** Para resolver los campos que se definen por referencia (REFFLD). */
   resolverArchivo?: (nombre: string) => Tabla | null;
 }
@@ -156,9 +171,166 @@ export interface CampoCrud {
   cntfld: number | null;
   /** Filas que ocupa en el detalle. */
   filasDetalle: number;
-  /** Primera fila que ocupa en el detalle. */
+  /** Primera fila que ocupa en el detalle (dentro de su página). */
   filaDetalle: number;
+  /** Página del detalle donde está (desde 1). */
+  pagina: number;
 }
+
+/** Una página del detalle: cuando los campos no caben en una pantalla se reparten en varias (AvPág y RePág). */
+export interface PaginaDetalle {
+  numero: number;
+  /** Campos de la página, en el orden de la pantalla. En la 1, también las llaves. */
+  campos: CampoCrud[];
+  /** Llaves repetidas arriba de las páginas siguientes a la primera (solo se muestran). */
+  llavesRepetidas: Array<{ campo: CampoCrud; fila: number }>;
+  /** Filas que ocupa la página, desde la primera fila del detalle. */
+  filas: number;
+}
+
+/** Un texto largo que se ve aparte, en un subfile de solo lectura (una opción de la lista). */
+export interface TextoLargoPlan {
+  campo: CampoCrud;
+  /** Opción de la lista: 7, 8 o 9. */
+  opcion: string;
+  /** Lo que dice la opción y el título del subfile: «Ver» y el encabezado del campo. */
+  texto: string;
+  /** Formatos del subfile y de su control: V01 y VC01, V02 y VC02... */
+  sfl: string;
+  ctl: string;
+  /** Registros del subfile (SFLSIZ): las líneas que caben en el campo. */
+  tamanoSubfile: number;
+}
+
+/** Cómo se ve un texto largo: el mismo diseño para todos (líneas de largo fijo, desde la posición 1). */
+export interface VisorPlan {
+  /** Ventana del subfile, o null en pantalla normal. */
+  ventana: VentanaPlan | null;
+  /** Largo de cada línea (cortes fijos). */
+  ancho: number;
+  /** Líneas por página (SFLPAG). */
+  pagina: number;
+  filaInfo: number;
+  filaMensaje: number;
+  filaSubfile: number;
+  anchoMensaje: number;
+}
+
+/** Textos largos que se pueden ver aparte como máximo (opciones 7, 8 y 9). */
+export const MAX_TEXTOS_LARGOS = 3;
+/** Largo máximo de un texto largo (lo que admite una variable de SQL). */
+export const MAX_LARGO_TEXTO = 32000;
+/** Indicadores del subfile de un texto largo: SFLDSP, SFLDSPCTL y SFLCLR. */
+export const INDICADORES_VISOR = { dsp: 33, ctl: 34, clr: 35 } as const;
+
+/**
+ * La línea de opciones de la lista: 2, 4 y 5, y una por cada texto largo (7=Ver ...). Si no cabe se juntan las
+ * opciones y después se acortan los textos de «Ver»; si ni así cabe, es un error.
+ */
+function lineaDeOpciones(modificable: boolean, largos: TextoLargoPlan[], ancho: number): string {
+  const base = modificable ? ['2=Modificar', '4=Eliminar', '5=Consultar'] : ['4=Eliminar', '5=Consultar'];
+  const armar = (sep: string, textos: string[]) => `Opciones: ${[...base, ...largos.map((l, i) => `${l.opcion}=${textos[i]}`)].join(sep)}`;
+  const textos = largos.map((l) => l.texto);
+  for (const sep of ['   ', '  ']) {
+    const linea = armar(sep, textos);
+    if (linea.length <= ancho) return linea;
+  }
+  for (let largo = 25; largo >= 8; largo--) {
+    const cortos = textos.map((t) => t.slice(0, largo).trimEnd());
+    const linea = armar('  ', cortos);
+    if (linea.length <= ancho) {
+      largos.forEach((l, i) => (l.texto = cortos[i]));
+      return linea;
+    }
+  }
+  throw new Error('Las opciones de los textos largos no caben en la línea de opciones: use 132 columnas o quite alguno.');
+}
+
+/** Un campo del posicionador de la lista: un campo de la llave, con su rótulo corto. */
+export interface PosicionPlan {
+  campo: CampoCrud;
+  /** Nombre del campo en la pantalla: POSICION si es uno solo; POS1, POS2... si son varios. */
+  nombre: string;
+  /** Rótulo antes del campo (vacío con un solo campo: basta «Posicionar en :»). */
+  rotulo: string;
+  columnaRotulo: number;
+  columna: number;
+}
+
+/**
+ * Los campos del posicionador: los pedidos (tienen que ser el comienzo de la llave, en orden) o, sin pedir, todos los
+ * de la llave que quepan en la línea, hasta el primero que sea fecha u hora. Lanza un Error si lo pedido no sirve.
+ */
+function planPosicion(llaves: CampoCrud[], pedidos: string[] | undefined, ancho: number, advertencias: string[]): PosicionPlan[] {
+  const sirve = (k: CampoCrud) => !k.fechaHora;
+  let elegidos: CampoCrud[];
+  if (pedidos) {
+    const posEnLlave = (n: string) => llaves.findIndex((k) => k.nombre.toUpperCase() === n);
+    for (const n of pedidos.map((x) => x.trim().toUpperCase())) {
+      if (posEnLlave(n) < 0) throw new Error(`El campo ${n} no es de la llave: solo se posiciona por la llave.`);
+    }
+    // Se toman en el orden de la llave, como vengan.
+    const nombres = pedidos.map((n) => n.trim().toUpperCase()).sort((a, b) => posEnLlave(a) - posEnLlave(b));
+    elegidos = llaves.slice(0, nombres.length);
+    if (elegidos.some((k, i) => k.nombre.toUpperCase() !== nombres[i]) || new Set(nombres).size !== nombres.length) {
+      throw new Error(
+        `Para posicionar, marque los campos desde el comienzo de la llave y en su orden (${llaves.map((k) => k.nombre).join(', ')}): ` +
+          'la lista está ordenada por la llave.',
+      );
+    }
+    const malo = elegidos.find((k) => !sirve(k));
+    if (malo) throw new Error(`El campo ${malo.nombre} es una fecha u hora: no se puede usar para posicionar.`);
+  } else {
+    elegidos = [];
+    for (const k of llaves) {
+      if (!sirve(k)) break;
+      elegidos.push(k);
+    }
+  }
+  const armar = (campos: CampoCrud[]): PosicionPlan[] | null => {
+    if (campos.length === 1) {
+      const k = campos[0];
+      return COLUMNA_POSICION + k.pantalla.longitud - 1 <= ancho
+        ? [{ campo: k, nombre: 'POSICION', rotulo: '', columnaRotulo: 0, columna: COLUMNA_POSICION }]
+        : null;
+    }
+    const salida: PosicionPlan[] = [];
+    let col = COLUMNA_POSICION;
+    for (const [i, k] of campos.entries()) {
+      const rotulo = `${ajustarEncabezado(k.encabezado, 10)}:`;
+      const columna = col + rotulo.length + 1;
+      if (columna + k.pantalla.longitud - 1 > ancho) return null;
+      salida.push({ campo: k, nombre: `POS${i + 1}`, rotulo, columnaRotulo: col, columna });
+      col = columna + k.pantalla.longitud + 2;
+    }
+    return salida;
+  };
+  for (let n = elegidos.length; n >= 1; n--) {
+    const r = armar(elegidos.slice(0, n));
+    if (!r) continue;
+    if (n < elegidos.length) {
+      const msg = `No caben todos los campos de la llave en la línea de posicionar: se posiciona por ${r.map((p) => p.campo.nombre).join(', ')}.`;
+      if (pedidos) throw new Error(`${msg} Marque menos campos o use 132 columnas.`);
+      advertencias.push(msg);
+    }
+    return r;
+  }
+  if (pedidos && pedidos.length > 0) throw new Error(`El campo ${elegidos[0].nombre} no cabe en la línea de posicionar.`);
+  if (!pedidos) {
+    advertencias.push(
+      `La lista no tiene campo para posicionar: la primera llave (${llaves[0].nombre}) es una fecha u hora, o no cabe en la pantalla.`,
+    );
+  }
+  return [];
+}
+
+/** Páginas del detalle como máximo. */
+export const MAX_PAGINAS = 9;
+/** La lista que se arma sola no pasa de tantas pantallas de ancho: el resto de los campos se elige en «Lista». */
+const PANTALLAS_DE_LISTA_AUTOMATICA = 3;
+/** Respuesta de la tecla AvPág (ROLLUP) y de la RePág (ROLLDOWN) en el detalle. */
+export const INDICADOR_AVPAG = 42;
+export const INDICADOR_REPAG = 43;
 
 export interface ValorSql {
   columna: string;
@@ -215,8 +387,14 @@ export interface DisenoCrud {
   // --- Detalle ---
   /** Primera fila de los campos del detalle. */
   filaDetalle: number;
-  /** Filas que ocupan en total los campos del detalle. */
+  /** Filas de la página más alta del detalle (la ventana y el mensaje se calculan con ella). */
   filasDetalleTotal: number;
+  /** Páginas del detalle: una sola si todos los campos caben en la pantalla. */
+  paginas: PaginaDetalle[];
+  /** Línea de opciones de la lista (Opciones: 2=Modificar ... 7=Ver ...). */
+  textoOpciones: string;
+  /** Diseño del subfile de los textos largos. */
+  visor: VisorPlan;
   colEtiqueta: number;
   colCampo: number;
   filaMensajeDetalle: number;
@@ -251,10 +429,16 @@ export interface PlanCrud {
   detalle: CampoCrud[];
   /** Campos de la llave, en el orden de la llave. */
   llaves: CampoCrud[];
-  /** Campos visibles en la lista, en el orden de la tabla. */
+  /** Textos largos que se ven aparte (opciones 7, 8 y 9). */
+  textosLargos: TextoLargoPlan[];
+  /** Campos que no caben en el detalle ni solos en una página: quedan fuera (se pueden ver como texto largo). */
+  fueraPorTamano: string[];
+  /** Campos visibles en la lista, en el orden de las columnas (el pedido, o el de la tabla si se arma sola). */
   lista: CampoCrud[];
-  /** Hay campo para posicionar la lista (la primera llave es ascendente). */
+  /** Hay campos para posicionar la lista (el comienzo de la llave). */
   posicionable: boolean;
+  /** Los campos del posicionador, en el orden de la llave. */
+  posicion: PosicionPlan[];
   /** Hay campos que no son llave, así que el registro se puede modificar. */
   modificable: boolean;
   teclas: TeclaCrud[];
@@ -354,7 +538,7 @@ const NOMBRES_DE_LA_PANTALLA = new Set([
   'FLDNAM',
 ]);
 
-const RE_NOMBRE_PROPIO = /^(HK\d\d|[RSCW]\d\d|WS\d\d|WC\d\d|FC\d\d|FWC\d\d)$/;
+const RE_NOMBRE_PROPIO = /^(POS\d|HK\d\d|[RSCW]\d\d|WS\d\d|WC\d\d|FC\d\d|FWC\d\d)$/;
 
 /** Nombre de campo sin caracteres que COBOL no admita. */
 function nombreBase(nombre: string): string {
@@ -610,13 +794,14 @@ const ACCIONES_DETALLE: Record<ModoDetalle, AccionTecla[]> = {
   E: ['eliminar', 'ayuda', 'volver', 'salir'],
 };
 
-function leyendaDetalle(teclas: TeclaCrud[], modo: ModoDetalle, ancho: number): string[] {
+function leyendaDetalle(teclas: TeclaCrud[], modo: ModoDetalle, ancho: number, conPaginas = false): string[] {
   const entradas: string[] = [];
   const orden = ACCIONES_DETALLE[modo];
   for (const a of orden) {
     const t = teclas.find((x) => x.accion === a);
     if (t) entradas.push(entradaLeyenda(t, modo === 'E' && a === 'eliminar' ? 'Confirmar' : t.texto));
   }
+  if (conPaginas) entradas.push('RePag/AvPag=Paginas');
   for (const t of teclas) {
     if (t.accion === 'personalizada' && t.donde !== 'lista') entradas.push(entradaLeyenda(t));
   }
@@ -747,6 +932,112 @@ export function calcularPasos(columnas: Array<{ pos: number; fin: number }>, tot
   return pasos;
 }
 
+interface Paginacion {
+  /** Campos de cada página (las llaves, solo en la primera, en el orden de la tabla). */
+  paginas: CampoCrud[][];
+  ajustes: Map<string, number | null>;
+  inexactos: CampoCrud[];
+  /** Campos que no caben ni solos en una página y se dejaron fuera (solo con el detalle automático). */
+  descartados: CampoCrud[];
+  error?: string;
+}
+
+/**
+ * Reparte los campos del detalle en páginas. Si caben todos en una pantalla es una sola. Si no, la llave se
+ * repite arriba de cada página y los demás campos se reparten en el orden de la tabla (o en la página que
+ * pidió el usuario); una página nunca pasa de la capacidad de la pantalla.
+ */
+function paginar(
+  campos: CampoCrud[],
+  llaves: CampoCrud[],
+  ventana: boolean,
+  t: TamanoPantalla,
+  lineasLeyenda: number,
+  pedidosAjuste: Record<string, number> | undefined,
+  pedidosPagina: Record<string, number> | undefined,
+  /** Detalle automático: un campo que no cabe ni solo en una página se deja fuera en vez de dar error. */
+  descartarGrandes = false,
+): Paginacion {
+  const dist = distribuir(campos, ventana, t, lineasLeyenda, pedidosAjuste);
+  const descartados: CampoCrud[] = [];
+  const base = { ajustes: dist.ajustes, inexactos: dist.inexactos, descartados };
+  if (dist.error) return { paginas: [], ...base, error: dist.error };
+  const pedida = (c: CampoCrud): number | undefined => pedidosPagina?.[c.nombre] ?? pedidosPagina?.[c.nombre.toUpperCase()];
+  for (const c of campos) {
+    const p = pedida(c);
+    if (p === undefined) continue;
+    if (!Number.isInteger(p) || p < 1 || p > MAX_PAGINAS) {
+      return { paginas: [], ...base, error: `La página de ${c.nombre} debe ser un número entero de 1 a ${MAX_PAGINAS}.` };
+    }
+  }
+  const filasDe = (c: CampoCrud): number => {
+    const a = dist.ajustes.get(c.nombre) ?? null;
+    return a === null ? 1 : Math.ceil(c.longitud / a);
+  };
+  const noLlave = campos.filter((c) => !c.llave);
+  const pideOtraPagina = noLlave.some((c) => (pedida(c) ?? 1) > 1);
+  if (dist.cabe && !pideOtraPagina) return { paginas: [campos], ...base };
+
+  const filasLlaves = llaves.reduce((s, k) => s + filasDe(k), 0);
+  const libres = dist.capacidad - filasLlaves;
+  if (libres < 1) return { paginas: [], ...base, error: 'La llave ocupa demasiadas filas para una pantalla.' };
+
+  const asignada = new Map<CampoCrud, number>();
+  const usadas: number[] = [];
+  const usar = (pagina: number, filas: number): void => {
+    usadas[pagina - 1] = (usadas[pagina - 1] ?? 0) + filas;
+  };
+  for (const c of noLlave) {
+    const p = pedida(c);
+    if (p === undefined) continue;
+    asignada.set(c, p);
+    usar(p, filasDe(c));
+  }
+  for (let i = 0; i < usadas.length; i++) {
+    if ((usadas[i] ?? 0) > libres) {
+      return {
+        paginas: [],
+        ...base,
+        error: `La página ${i + 1} necesita ${usadas[i]} filas de campos y solo caben ${libres} (la llave ocupa ${filasLlaves}).`,
+      };
+    }
+  }
+  let actual = 1;
+  for (const c of noLlave) {
+    if (asignada.has(c)) continue;
+    const f = filasDe(c);
+    if (f > libres) {
+      if (descartarGrandes) {
+        descartados.push(c);
+        continue;
+      }
+      return {
+        paginas: [],
+        ...base,
+        error:
+          `El campo ${c.nombre} ocupa ${f} filas y no cabe en una página (caben ${libres} además de la llave): quítelo del detalle` +
+          (c.clase === 'A' && !c.fechaHora ? ' y márquelo como «Texto largo (subfile)» para verlo con una opción de la lista.' : '.'),
+      };
+    }
+    while ((usadas[actual - 1] ?? 0) + f > libres) actual++;
+    if (actual > MAX_PAGINAS) {
+      return { paginas: [], ...base, error: `El detalle necesita más de ${MAX_PAGINAS} páginas: quite campos del detalle o use 132 columnas.` };
+    }
+    asignada.set(c, actual);
+    usar(actual, f);
+  }
+  const cantidad = Math.max(...asignada.values(), 1);
+  const paginas: CampoCrud[][] = [];
+  for (let p = 1; p <= cantidad; p++) {
+    const de = campos.filter((c) => (c.llave ? p === 1 : asignada.get(c) === p));
+    if (de.every((c) => c.llave) && p > 1) {
+      return { paginas: [], ...base, error: `La página ${p} no tiene campos: use páginas seguidas.` };
+    }
+    paginas.push(de);
+  }
+  return { paginas, ...base };
+}
+
 /** El primer ajuste pedido que no sirve para ese ancho disponible, o undefined si todos sirven. */
 function errorDeAjustesPedidos(
   campos: CampoCrud[],
@@ -763,14 +1054,6 @@ function errorDeAjustesPedidos(
     }
   }
   return undefined;
-}
-
-interface Candidato {
-  tamano: TamanoPantalla;
-  detalle: CampoCrud[];
-  fuera: CampoCrud[];
-  dist: Distribucion;
-  lineasLeyenda: number;
 }
 
 function armarColumnas(lista: CampoCrud[]): { columnas: ColumnaLista[]; total: number } {
@@ -929,6 +1212,7 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
       cntfld: null,
       filasDetalle: 1,
       filaDetalle: 0,
+      pagina: 1,
     });
   }
 
@@ -950,90 +1234,121 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
     }
   }
 
-  // Tamaño: el detalle manda. La leyenda del detalle ocupa 1 o 2 líneas según las teclas.
+  // Tamaño: el detalle manda. La leyenda del detalle ocupa 1 o 2 líneas según las teclas (y una entrada más con páginas).
   // En ventana el detalle mide 70 de ancho como mínimo, así que la leyenda tiene 66 caracteres útiles.
   const anchoLeyenda = (columnas: number): number => (ventana ? 66 : columnas - 4);
-  const lineasDetalle = (ancho: number): number =>
-    Math.max(...(['A', 'M', 'C', 'E'] as ModoDetalle[]).map((m) => leyendaDetalle(teclas, m, ancho).length));
+  const lineasDetalle = (ancho: number, conPaginas: boolean): number =>
+    Math.max(...(['A', 'M', 'C', 'E'] as ModoDetalle[]).map((m) => leyendaDetalle(teclas, m, ancho, conPaginas).length));
   const intentos: Array<80 | 132> = opciones.ancho === 80 || opciones.ancho === 132 ? [opciones.ancho] : [80, 132];
+  const llavesOrden = llaveTabla.map((k) => soportados.find((c) => c.nombre.toUpperCase() === k.nombre.toUpperCase()) as CampoCrud);
+  for (const nombre of Object.keys(opciones.paginasCampos ?? {})) {
+    const campo = soportados.find((c) => c.nombre.toUpperCase() === nombre.toUpperCase());
+    if (!campo) throw new Error(`El campo ${nombre} no existe o no se puede usar.`);
+    if (campo.llave) throw new Error(`La llave ${campo.nombre} está en todas las páginas: no se le puede elegir una.`);
+  }
 
+  // Textos largos: se ven aparte, en un subfile de solo lectura, con una opción de la lista.
+  const pedidosLargos = [...new Set((opciones.camposTextoLargo ?? []).map((n) => n.trim().toUpperCase()))];
+  if (pedidosLargos.length > MAX_TEXTOS_LARGOS) {
+    throw new Error(`Se pueden ver aparte hasta ${MAX_TEXTOS_LARGOS} textos largos (opciones 7, 8 y 9).`);
+  }
+  const largos: CampoCrud[] = pedidosLargos.map((n) => {
+    const c = soportados.find((x) => x.nombre.toUpperCase() === n);
+    if (!c) throw new Error(`El campo ${n} no existe o no se puede usar.`);
+    if (c.llave) throw new Error(`La llave ${c.nombre} no se puede ver aparte como texto largo: va en el detalle.`);
+    if (c.clase !== 'A' || c.fechaHora) throw new Error(`El campo ${c.nombre} no es de texto: solo un texto se ve aparte como texto largo.`);
+    if (pedidosDetalle?.has(n)) throw new Error(`El campo ${c.nombre} se ve aparte como texto largo: quítelo del detalle.`);
+    if (c.longitud > MAX_LARGO_TEXTO) throw new Error(`El campo ${c.nombre} (${c.longitud}) pasa de ${MAX_LARGO_TEXTO} caracteres: no se puede leer con SQL de una vez.`);
+    return c;
+  });
+
+  // Los campos del detalle: los elegidos o todos. Lo que no cabe en una pantalla pasa a otra página; con el detalle
+  // automático, lo que no cabe ni solo en una página queda fuera (se puede ver como texto largo).
+  const elegidosDetalle = pedidosDetalle
+    ? soportados.filter((c) => pedidosDetalle.has(c.nombre.toUpperCase()))
+    : soportados.filter((c) => !largos.includes(c));
+  interface Candidato {
+    tamano: TamanoPantalla;
+    paginas: CampoCrud[][];
+    ajustes: Map<string, number | null>;
+    inexactos: CampoCrud[];
+    descartados: CampoCrud[];
+  }
   const candidatos: Candidato[] = [];
   let errorDeAjuste: string | undefined;
   for (const intento of intentos) {
     const t = intento === 80 ? TAMANO_24X80 : TAMANO_27X132;
-    const lineas = lineasDetalle(anchoLeyenda(t.columnas));
     // Un ajuste pedido tiene que servir para este tamaño; si no, se prueba con el otro.
     const errorPedido = errorDeAjustesPedidos(soportados, anchoDisponible(ventana, t), opciones.ajustesCntfld);
     if (errorPedido) {
       errorDeAjuste ??= errorPedido;
       continue;
     }
-    if (pedidosDetalle) {
-      const elegidos = soportados.filter((c) => pedidosDetalle.has(c.nombre.toUpperCase()));
-      const dist = distribuir(elegidos, ventana, t, lineas, opciones.ajustesCntfld);
-      errorDeAjuste ??= dist.error;
-      if (dist.cabe) candidatos.push({ tamano: t, detalle: elegidos, fuera: [], dist, lineasLeyenda: lineas });
+    const anchoL = anchoLeyenda(t.columnas);
+    const auto = !pedidosDetalle;
+    let r = paginar(elegidosDetalle, llavesOrden, ventana, t, lineasDetalle(anchoL, false), opciones.ajustesCntfld, opciones.paginasCampos, auto);
+    if (!r.error && r.paginas.length > 1) {
+      r = paginar(elegidosDetalle, llavesOrden, ventana, t, lineasDetalle(anchoL, true), opciones.ajustesCntfld, opciones.paginasCampos, auto);
+    }
+    if (r.error) {
+      errorDeAjuste ??= r.error;
       continue;
     }
-    // Sin elección: primero las llaves y después los demás en el orden de la tabla, mientras haya filas.
-    const incluidos = new Set<CampoCrud>(soportados.filter((c) => c.llave));
-    const soloLlaves = distribuir([...incluidos], ventana, t, lineas, opciones.ajustesCntfld);
-    errorDeAjuste ??= soloLlaves.error;
-    if (!soloLlaves.cabe) continue;
-    for (const c of soportados.filter((x) => !x.llave)) {
-      const prueba = soportados.filter((x) => incluidos.has(x) || x === c);
-      const intentoDist = distribuir(prueba, ventana, t, lineas, opciones.ajustesCntfld);
-      errorDeAjuste ??= intentoDist.error;
-      if (intentoDist.cabe) incluidos.add(c);
-    }
-    const elegidos = soportados.filter((c) => incluidos.has(c));
-    candidatos.push({
-      tamano: t,
-      detalle: elegidos,
-      fuera: soportados.filter((c) => !incluidos.has(c)),
-      dist: distribuir(elegidos, ventana, t, lineas, opciones.ajustesCntfld),
-      lineasLeyenda: lineas,
-    });
+    candidatos.push({ tamano: t, paginas: r.paginas, ajustes: r.ajustes, inexactos: r.inexactos, descartados: r.descartados });
   }
-  if (candidatos.length === 0) {
-    if (errorDeAjuste) throw new Error(errorDeAjuste);
-    if (!pedidosDetalle) throw new Error('La llave ocupa demasiadas filas para una pantalla.');
-    const elegidos = soportados.filter((c) => pedidosDetalle.has(c.nombre.toUpperCase()));
-    const t = intentos[intentos.length - 1] === 80 ? TAMANO_24X80 : TAMANO_27X132;
-    const dist = distribuir(elegidos, ventana, t, lineasDetalle(anchoLeyenda(t.columnas)), opciones.ajustesCntfld);
-    throw new Error(
-      `El detalle tiene ${elegidos.length} campos que ocupan ${dist.filas} filas y no cabe en una pantalla ` +
-        `(caben ${dist.capacidad})` +
-        (opciones.ancho === 80 ? ' de 80 columnas. Elija 132 o quite campos del detalle.' : '. Quite campos del detalle.'),
-    );
-  }
-  // El primer tamaño que deje la mayor cantidad de campos (80 antes que 132 si empatan).
-  const elegido = candidatos.reduce((mejor, c) => (c.detalle.length > mejor.detalle.length ? c : mejor), candidatos[0]);
+  if (candidatos.length === 0) throw new Error(errorDeAjuste ?? 'El detalle no cabe en una pantalla.');
+  // El tamaño que deje menos campos fuera y después menos páginas (80 antes que 132 si empatan).
+  const mejorQue = (c: Candidato, m: Candidato): boolean =>
+    c.descartados.length < m.descartados.length || (c.descartados.length === m.descartados.length && c.paginas.length < m.paginas.length);
+  const elegido = candidatos.reduce((mejor, c) => (mejorQue(c, mejor) ? c : mejor), candidatos[0]);
   const tamano = elegido.tamano;
-  const detalle = elegido.detalle;
-  if (elegido.fuera.length > 0) {
+  const detalle = elegidosDetalle.filter((c) => !elegido.descartados.includes(c));
+  const fueraPorTamano = elegido.descartados.map((c) => c.nombre);
+  for (const c of elegido.descartados) {
     advertencias.push(
-      `No caben todos los campos en una pantalla: quedan fuera del detalle ${elegido.fuera.map((c) => `${c.nombre} (${c.pantalla.longitud})`).join(', ')}.`,
+      `El campo ${c.nombre} (${c.longitud}) no cabe en el detalle ni solo en una página: queda fuera.` +
+        (c.clase === 'A' && !c.fechaHora ? ' Márquelo como «Texto largo (subfile)» para verlo con una opción de la lista.' : ''),
     );
   }
+  const conPaginas = elegido.paginas.length > 1;
 
-  // Cada campo del detalle: si se parte en filas (CNTFLD) y en qué fila empieza.
+  // Cada campo del detalle: si se parte en filas (CNTFLD), su página y en qué fila empieza.
   const filaInicial = ventana ? 3 : 4;
-  let filaActual = filaInicial;
-  for (const c of detalle) {
-    const ajuste = elegido.dist.ajustes.get(c.nombre) ?? null;
-    c.cntfld = ajuste;
-    c.filasDetalle = ajuste === null ? 1 : Math.ceil(c.longitud / ajuste);
-    c.filaDetalle = filaActual;
-    filaActual += c.filasDetalle;
+  const paginasPlan: PaginaDetalle[] = [];
+  elegido.paginas.forEach((camposPagina, i) => {
+    let filaActual = filaInicial;
+    const llavesRepetidas: PaginaDetalle['llavesRepetidas'] = [];
+    if (i > 0) {
+      for (const k of llavesOrden) {
+        llavesRepetidas.push({ campo: k, fila: filaActual });
+        filaActual += k.filasDetalle;
+      }
+    }
+    for (const c of camposPagina) {
+      const ajuste = elegido.ajustes.get(c.nombre) ?? null;
+      c.cntfld = ajuste;
+      c.filasDetalle = ajuste === null ? 1 : Math.ceil(c.longitud / ajuste);
+      c.filaDetalle = filaActual;
+      c.pagina = i + 1;
+      filaActual += c.filasDetalle;
+    }
+    paginasPlan.push({ numero: i + 1, campos: camposPagina, llavesRepetidas, filas: filaActual - filaInicial });
+  });
+  const filasDetalleTotal = Math.max(...paginasPlan.map((p) => p.filas));
+  if (conPaginas) {
+    advertencias.push(
+      `El detalle tiene ${paginasPlan.length} páginas (AvPág y RePág para pasar de una a otra; la llave se repite arriba de cada una): ` +
+        paginasPlan
+          .map((p) => `${p.numero}: ${p.campos.filter((c) => !c.llave || p.numero === 1).map((c) => c.nombre).join(', ')}`)
+          .join('; ') +
+        '.',
+    );
   }
-  const filasDetalleTotal = filaActual - filaInicial;
-  for (const c of elegido.dist.inexactos) {
+  for (const c of elegido.inexactos) {
     advertencias.push(
       `El campo ${c.nombre} (${c.longitud}) no se divide exacto en filas de ${c.cntfld}: la última fila queda más corta.`,
     );
   }
-
   const modificable = detalle.some((c) => !c.llave);
   if (!modificable) {
     advertencias.push('Todos los campos son llave: los registros se pueden agregar, consultar y eliminar, pero no modificar.');
@@ -1045,28 +1360,36 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
   // Lista.
   let lista: CampoCrud[];
   if (opciones.camposLista) {
-    const pedidos = new Set(opciones.camposLista.map((n) => n.toUpperCase()));
-    lista = detalle.filter((c) => pedidos.has(c.nombre.toUpperCase()));
-    if (lista.length !== pedidos.size) throw new Error('Un campo de la lista no está en el detalle.');
+    // La lista sigue el orden en que se pidieron los campos (así se eligen las columnas de izquierda a derecha).
+    const pedidos = [...new Set(opciones.camposLista.map((n) => n.toUpperCase()))];
+    lista = pedidos.flatMap((n) => detalle.filter((c) => c.nombre.toUpperCase() === n));
+    if (lista.length !== pedidos.length) throw new Error('Un campo de la lista no está en el detalle.');
     if (lista.length === 0) throw new Error('La lista necesita al menos un campo.');
     if (armarColumnas(lista).total > MAX_TOTAL_LINEA) throw new Error('Los campos de la lista son demasiado largos.');
   } else {
     const elegidos: CampoCrud[] = [];
-    // Primero las llaves, después el resto.
+    // Primero las llaves y después el resto, mientras la línea no pase de unas pantallas de ancho.
+    // Los demás campos se ven en el detalle, o se agregan a la lista en la pestaña Campos.
+    const anchoVisible = ventana ? columnas - 6 - 7 : columnas - 8;
+    const limiteAutomatico = anchoVisible * PANTALLAS_DE_LISTA_AUTOMATICA;
     for (const c of [...detalle.filter((x) => x.llave), ...detalle.filter((x) => !x.llave)]) {
-      if (armarColumnas([...elegidos, c]).total <= MAX_TOTAL_LINEA) elegidos.push(c);
+      const total = armarColumnas([...elegidos, c]).total;
+      if (total <= MAX_TOTAL_LINEA && (c.llave || total <= limiteAutomatico)) elegidos.push(c);
     }
     lista = detalle.filter((c) => elegidos.includes(c));
+    if (lista.length < detalle.length) {
+      advertencias.push(
+        `La lista muestra ${lista.length} de ${detalle.length} campos (hasta ${PANTALLAS_DE_LISTA_AUTOMATICA} pantallas de ancho, con F19 y F20 para desplazar): marque más en «Lista» de la pestaña Campos si los necesita; todos se ven en el detalle.`,
+      );
+    }
   }
   const { columnas: columnasLista, total: totalLinea } = armarColumnas(lista);
 
-  const posicionable =
-    !llaves[0].descendente && !llaves[0].fechaHora && llaves[0].pantalla.longitud <= columnas - COLUMNA_POSICION - 3;
-  if (!posicionable) {
-    advertencias.push(
-      `La lista no tiene campo para posicionar: la primera llave (${llaves[0].nombre}) es descendente, es una fecha u hora, o no cabe en la pantalla.`,
-    );
-  }
+  // Posicionador: el comienzo de la llave, con los campos que se elijan (en el orden de la llave). Así, con una llave
+  // compuesta, se puede ir a un registro que comparte el primer campo con miles de otros.
+  const anchoPosicion = (ventana ? columnas - 6 : columnas) - 1;
+  const posicion = planPosicion(llaves, opciones.camposPosicion, anchoPosicion, advertencias);
+  const posicionable = posicion.length > 0;
 
   // Ventanas y filas.
   const anchoVentanaLista = columnas - 6;
@@ -1084,10 +1407,10 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
   const teclasUsadas = teclas.filter((t) => desplaza || (t.accion !== 'izquierda' && t.accion !== 'derecha'));
   const leyLista = leyendaLista(teclasUsadas, desplaza, modificable, anchoTexto);
   const leyDetalle: Record<ModoDetalle, string[]> = {
-    A: leyendaDetalle(teclas, 'A', anchoLeyenda(columnas)),
-    M: leyendaDetalle(teclas, 'M', anchoLeyenda(columnas)),
-    C: leyendaDetalle(teclas, 'C', anchoLeyenda(columnas)),
-    E: leyendaDetalle(teclas, 'E', anchoLeyenda(columnas)),
+    A: leyendaDetalle(teclas, 'A', anchoLeyenda(columnas), conPaginas),
+    M: leyendaDetalle(teclas, 'M', anchoLeyenda(columnas), conPaginas),
+    C: leyendaDetalle(teclas, 'C', anchoLeyenda(columnas), conPaginas),
+    E: leyendaDetalle(teclas, 'E', anchoLeyenda(columnas), conPaginas),
   };
   const nLineasDetalle = Math.max(...Object.values(leyDetalle).map((l) => l.length));
   const nLineasLista = leyLista.length;
@@ -1102,6 +1425,27 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
   // El borde derecho queda en columna + ancho + 3: con la ventana en la columna 2, el ancho llega a columnas - 5.
   const anchoVentanaDetalle = Math.min(columnas - 5, Math.max(70, COLUMNA_CAMPO + mayorCampo + 2));
   const ventanaAyuda = { fila: 3, columna: 4, alto: 0, ancho: Math.min(columnas - 8, 70) };
+
+  // Textos largos: un subfile de solo lectura por campo, con líneas de largo fijo. Debajo del subfile queda una
+  // línea libre para «Más...» (SFLEND(*MORE)); en ventana, la última es la de mensajes del sistema.
+  const ventanaVisor: VentanaPlan | null = ventana ? { fila: 2, columna: 2, alto: altoVentanaLista, ancho: anchoVentanaLista } : null;
+  const visor: VisorPlan = ventanaVisor
+    ? { ventana: ventanaVisor, ancho: ventanaVisor.ancho - 4, pagina: ventanaVisor.alto - 4, filaInfo: 1, filaMensaje: 2, filaSubfile: 3, anchoMensaje: ventanaVisor.ancho - 4 }
+    : { ventana: null, ancho: columnas - 4, pagina: filas - 6, filaInfo: 3, filaMensaje: 4, filaSubfile: 5, anchoMensaje: columnas - 4 };
+  const anchoOpciones = ventana ? anchoVentanaLista - 3 : columnas - 3;
+  const textosLargos: TextoLargoPlan[] = largos.map((c, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    const lineas = Math.ceil(c.longitud / visor.ancho);
+    return {
+      campo: c,
+      opcion: String(7 + i),
+      texto: `Ver ${textoSimple(c.encabezado) || c.nombre}`.slice(0, 30),
+      sfl: `V${n}`,
+      ctl: `VC${n}`,
+      tamanoSubfile: Math.min(9999, Math.max(visor.pagina + 1, lineas)),
+    };
+  });
+  const textoOpciones = lineaDeOpciones(modificable, textosLargos, anchoOpciones);
 
   if (ventana) {
     diseno = {
@@ -1132,6 +1476,9 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
       leyendaLista: leyLista,
       filaDetalle: 3,
       filasDetalleTotal,
+      paginas: paginasPlan,
+      textoOpciones,
+      visor,
       colEtiqueta: COLUMNA_ETIQUETA,
       colCampo: COLUMNA_CAMPO,
       filaMensajeDetalle: filasDetalleTotal + 4,
@@ -1164,6 +1511,9 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
       leyendaLista: leyLista,
       filaDetalle: 4,
       filasDetalleTotal,
+      paginas: paginasPlan,
+      textoOpciones,
+      visor,
       colEtiqueta: COLUMNA_ETIQUETA,
       colCampo: COLUMNA_CAMPO,
       filaMensajeDetalle: filas - nLineasDetalle - 1,
@@ -1210,6 +1560,7 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
     llaves,
     lista,
     posicionable,
+    posicion,
     modificable,
     teclas: teclasUsadas,
     ayudas,
@@ -1217,6 +1568,8 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
     diseno,
     alAgregar,
     alModificar,
+    textosLargos,
+    fueraPorTamano,
     advertencias,
     opciones,
   };

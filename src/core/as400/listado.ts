@@ -114,6 +114,69 @@ export function leerListado(texto: string): MensajeListado[] {
   });
 }
 
+/** Un mensaje del registro del trabajo (DSPJOBLOG OUTPUT(*PRINT), spool QPJOBLOG). */
+export interface MensajeTrabajo {
+  id: string;
+  tipo: string;
+  gravedad: number;
+  nivel: NivelMensaje;
+  texto: string;
+}
+
+/** «LBL9001    Escape    40   08/12/26  10:22:12,123  QLNCCPB ...» (el id, el tipo y la gravedad). */
+// El comando pedido sale como *NONE Request (Solicitud), sin gravedad; después viene la fecha.
+const RE_JOBLOG = /^\s{0,3}(\*NONE|[A-Z]{2,3}[0-9A-F]{4,5})\s+([^\d\s]+(?:\s[^\d\s]+)?)\s+(?:(\d{2})\s+)?\d{2}[/.-]\d{2}[/.-]\d{2}/;
+/** «Mensaje . . . . :   texto» o «Message . . . . :   texto». */
+const RE_TEXTO_JOBLOG = /^\s+(?:Mensaje|Message)\s*(?:\.\s*)+:\s*(.*)$/i;
+/** Otras etiquetas del detalle de un mensaje (Causa, Recuperación…): el texto del mensaje termina ahí. */
+const RE_OTRA_ETIQUETA = /^\s+\S[^.:]*(?:\s*\.){2,}\s*:/;
+
+/**
+ * Los mensajes del registro del trabajo desde el último comando que contenga `desde` (por ejemplo CRTSQLCBL):
+ * así se ven los de la compilación y no los de antes. Sin `desde` (o sin encontrarlo), los últimos `maximo`.
+ * Sirve cuando el compilador no deja listado: el registro del trabajo trae el motivo (LBL9001 y los anteriores).
+ */
+export function leerRegistroDelTrabajo(texto: string, desde?: string, maximo = 20): MensajeTrabajo[] {
+  const lineas = texto.replace(/\r\n?/g, '\n').split('\n');
+  const mensajes: Array<MensajeTrabajo & { linea: number }> = [];
+  for (let i = 0; i < lineas.length; i++) {
+    const m = RE_JOBLOG.exec(lineas[i]);
+    if (!m) continue;
+    const partes: string[] = [];
+    let j = i + 1;
+    // El texto del mensaje: la línea «Mensaje . . :» y las siguientes, hasta otra etiqueta u otro mensaje.
+    while (j < lineas.length && !RE_JOBLOG.test(lineas[j])) {
+      const t = RE_TEXTO_JOBLOG.exec(lineas[j]);
+      if (t) {
+        partes.push(t[1]);
+        j++;
+        while (j < lineas.length && /^\s{8,}\S/.test(lineas[j]) && !RE_OTRA_ETIQUETA.test(lineas[j]) && !RE_JOBLOG.test(lineas[j])) {
+          partes.push(lineas[j]);
+          j++;
+        }
+        break;
+      }
+      j++;
+    }
+    const g = m[3] ? Number(m[3]) : 0;
+    mensajes.push({ id: m[1], tipo: m[2], gravedad: g, nivel: nivelDeGravedad(g), texto: partes.join(' ').replace(/\s+/g, ' ').trim(), linea: i });
+  }
+  let desdeIndice = -1;
+  if (desde) {
+    const d = desde.toUpperCase();
+    // El pedido del comando (*NONE, Request o Solicitud): los mensajes que lo nombran después («Error occurred on
+    // command CRTSQLCBL») vienen al final y dejarían fuera los que explican el error.
+    for (let k = mensajes.length - 1; k >= 0; k--) {
+      if (mensajes[k].id === '*NONE' && mensajes[k].texto.toUpperCase().includes(d)) {
+        desdeIndice = k;
+        break;
+      }
+    }
+  }
+  const elegidos = desdeIndice >= 0 ? mensajes.slice(desdeIndice) : mensajes.slice(-maximo);
+  return elegidos.slice(-maximo).map(({ linea: _l, ...resto }) => resto);
+}
+
 /** Hay algún error (gravedad 30 o más). */
 export function hayErrorGrave(mensajes: MensajeListado[]): boolean {
   return mensajes.some((m) => m.nivel === 'error');

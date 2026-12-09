@@ -13,12 +13,22 @@ import { llavesDe, tipoDeTabla } from '@core/tablas/modelo';
 import type { TipoFuente } from '@core/as400/tipos';
 import { BotonAs400 } from './as400/BotonAs400';
 import { AccionesFuentes } from './componentes/AccionesFuentes';
+import { BotonEliminarFila } from './componentes/BotonEliminarFila';
+import { eliminarPrograma } from './estado/eliminar';
 import { BotonesGuardar } from './componentes/BotonesGuardar';
 import type { FuenteEnvio } from './estado/as400';
 import { useConjuntoCrud } from './estado/conjuntoCrud';
 import { guardarPrograma, useGuardado } from './estado/guardado';
 import { nombreCortoPantalla } from './estado/nombres';
 import { useProgramas } from './estado/storeProgramas';
+import type { DatosGeneracion } from './estado/storeProgramas';
+import { AVISO_PERDIDA, TIPOS_COBOL, conTipo, esTipoCobol, esTipoSql, regenerar } from './estado/regenerar';
+import { useGeneraciones } from './estado/storeGeneraciones';
+import type { Relacion } from '@core/relaciones/modelo';
+import type { RelacionGuardada } from '@core/relaciones/guardadas';
+import { candidatasDe, clavePareja, parejasDe } from '@core/relaciones/diagrama';
+import { relacionesEntre } from '@core/relaciones/detectar';
+import { textoOrigen } from './relaciones/PanelRelacion';
 import { DialogoRelaciones } from './relaciones/DialogoRelaciones';
 import { useRelaciones } from './estado/storeRelaciones';
 import { clasificarRelacion } from '@core/relaciones/clasificar';
@@ -78,12 +88,11 @@ function fuentesDelPrograma(): FuenteEnvio[] | null {
       texto: s.texto,
       descripcion: '',
       incluido: true,
-      alTerminar: (r) => useProgramas.getState().registrarCompilacion(r.listado),
+      alTerminar: (r) => useProgramas.getState().registrarCompilacion(r.listado, r.mensajesTrabajo),
     },
   ];
 }
 
-const TIPOS_COBOL = ['CBL', 'CBLLE', 'SQLCBL', 'SQLCBLLE'] as const;
 const CLAVE_AUTOR = 'appiseries.autor';
 
 function autorGuardado(): string {
@@ -94,24 +103,31 @@ function autorGuardado(): string {
   }
 }
 
-function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
+/**
+ * El formulario de un programa nuevo con archivos. Con 
+egenerarDe es el de un programa ya generado:
+ * muestra sus archivos, modos y relaciones, deja cambiarlos y vuelve a generar el programa abierto
+ * (después de confirmar que se pierde lo que tiene).
+ */
+function FormularioNuevoPrograma({ onCerrar, regenerarDe }: { onCerrar: () => void; regenerarDe?: DatosGeneracion }) {
   const nuevo = useProgramas((s) => s.nuevo);
   const abrirGenerado = useProgramas((s) => s.abrirGenerado);
+  const reemplazarGenerado = useProgramas((s) => s.reemplazarGenerado);
   const carpetaProgramas = useProgramas((s) => s.carpeta);
   const catalogo = useTablas((s) => s.catalogo);
   const biblioteca = useTablas((s) => s.biblioteca);
-  const [tipo, setTipo] = useState('SQLCBL');
-  const [miembro, setMiembro] = useState('');
-  const [marcados, setMarcados] = useState<string[]>([]);
-  const [modos, setModos] = useState<Record<string, ModoArchivo>>({});
-  const [bibliotecaDatos, setBibliotecaDatos] = useState(biblioteca);
-  const [autor, setAutor] = useState(autorGuardado);
+  const [tipo, setTipo] = useState(regenerarDe?.tipo ?? 'SQLCBL');
+  const [miembro, setMiembro] = useState(regenerarDe?.miembro ?? '');
+  const [marcados, setMarcados] = useState<string[]>(() => regenerarDe?.archivos.map((a) => a.nombre) ?? []);
+  const [modos, setModos] = useState<Record<string, ModoArchivo>>(() => Object.fromEntries((regenerarDe?.archivos ?? []).map((a) => [a.nombre, a.modo])));
+  const [bibliotecaDatos, setBibliotecaDatos] = useState(regenerarDe?.bibliotecaDatos || biblioteca);
+  const [autor, setAutor] = useState(() => regenerarDe?.autor || autorGuardado());
   const [busqueda, setBusqueda] = useState<string | null>(null);
   const [relacionesAbiertas, setRelacionesAbiertas] = useState(false);
   const guardadas = useRelaciones((s) => s.guardadas);
   const cargarRelaciones = useRelaciones((s) => s.cargar);
-  /** Relaciones guardadas que el usuario no quiere generar (por defecto se generan todas). */
-  const [sinGenerar, setSinGenerar] = useState<string[]>([]);
+  /** Lo que el usuario marcó o desmarcó a mano en la lista de relaciones, por id. */
+  const [forzadas, setForzadas] = useState<Record<string, boolean>>({});
   useEffect(() => {
     void cargarRelaciones();
   }, [cargarRelaciones]);
@@ -123,16 +139,62 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
   /** Sin SQL en el tipo del programa, todo es nativo; con SQL, SQL salvo que se elija otra cosa. */
   const modoDe = (a: string): ModoArchivo => (tipoSql ? (modos[a] ?? 'sql') : 'nativo');
   const usaSql = elegidos.some((a) => modoDe(a) === 'sql');
-  /** Las relaciones guardadas cuyos dos archivos están marcados. */
-  const relacionesPosibles = useMemo(
-    () => guardadas.relaciones.filter((r) => elegidos.includes(r.origen) && elegidos.includes(r.destino)),
+  /** Las relaciones (guardadas, o con las que se generó el programa) cuyos dos archivos están marcados. */
+  const relacionesPosibles = useMemo((): Relacion[] => {
+    const ids = new Set(guardadas.relaciones.map((r) => r.id));
+    const todas: Relacion[] = [...guardadas.relaciones, ...(regenerarDe?.relaciones ?? []).filter((r) => !ids.has(r.id))];
+    return todas.filter((r) => elegidos.includes(r.origen) && elegidos.includes(r.destino));
     // elegidos se calcula en cada vuelta: su contenido es lo que cuenta.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [guardadas, elegidos.join(',')],
-  );
-  const relacionesAGenerar = relacionesPosibles.filter((r) => !sinGenerar.includes(r.id));
+  }, [guardadas, regenerarDe, elegidos.join(',')]);
+  /**
+   * Sin tocarla: una relación por pareja de archivos (la más usada), para no leer dos veces lo mismo.
+   * Al regenerar, las que ya tenía el programa; y entre archivos que ya estaban, las guardadas después no.
+   */
+  const porDefecto = useMemo(() => {
+    const res = new Map<string, boolean>();
+    const deAntes = new Set((regenerarDe?.relaciones ?? []).map((r) => r.id));
+    const archivosDeAntes = new Set((regenerarDe?.archivos ?? []).map((a) => a.nombre));
+    const conMarcada = new Set<string>();
+    for (const r of relacionesPosibles) {
+      if (deAntes.has(r.id)) {
+        res.set(r.id, true);
+        conMarcada.add(clavePareja(r.origen, r.destino));
+      }
+    }
+    const masUsadasPrimero = [...relacionesPosibles].sort((a, b) => ((b as Partial<RelacionGuardada>).usos ?? 0) - ((a as Partial<RelacionGuardada>).usos ?? 0));
+    for (const r of masUsadasPrimero) {
+      if (res.has(r.id)) continue;
+      const k = clavePareja(r.origen, r.destino);
+      const marcar = !(regenerarDe && archivosDeAntes.has(r.origen) && archivosDeAntes.has(r.destino)) && !conMarcada.has(k);
+      res.set(r.id, marcar);
+      if (marcar) conMarcada.add(k);
+    }
+    return res;
+  }, [relacionesPosibles, regenerarDe]);
+  const marcada = (r: Relacion): boolean => forzadas[r.id] ?? porDefecto.get(r.id) ?? false;
+  /** Cuántas relaciones guardadas hay entre cada pareja de archivos marcados. */
+  const porPareja = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of relacionesPosibles) m.set(clavePareja(r.origen, r.destino), (m.get(clavePareja(r.origen, r.destino)) ?? 0) + 1);
+    return m;
+  }, [relacionesPosibles]);
+  /** Parejas de archivos marcados que se pueden relacionar y todavía no tienen una relación guardada: no se generan. */
+  const sinGuardar = useMemo(() => {
+    if (elegidos.length < 2) return [];
+    const parejas = parejasDe(candidatasDe(relacionesEntre(elegidos, catalogo, guardadas)), catalogo);
+    return parejas.filter((p) => !porPareja.has(p.clave) && p.clasificacion.problemas.every((x) => x.nivel !== 'error'));
+    // elegidos se calcula en cada vuelta: su contenido es lo que cuenta.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [elegidos.join(','), catalogo, guardadas, porPareja]);
+  const relacionesAGenerar = relacionesPosibles.filter(marcada);
+  /** Archivos del programa que no están abiertos en Tablas (al regenerar). */
+  const faltan = regenerarDe ? marcados.filter((a) => !catalogo[a]) : [];
 
   const resultado = useMemo(() => {
+    if (faltan.length > 0) {
+      return { cobol: '', advertencias: [] as string[], error: `Faltan en Tablas: ${faltan.join(', ')}. Abra la carpeta con sus fuentes PF y LF.` };
+    }
     if (elegidos.length === 0 || !valido) return null;
     try {
       return {
@@ -153,7 +215,17 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
     }
     // modoDe depende de tipoSql y modos.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [elegidos.join(','), valido, miembro, tipo, autor, catalogo, modos, bibliotecaDatos, usaSql, relacionesPosibles, sinGenerar]);
+  }, [elegidos.join(','), valido, miembro, tipo, autor, catalogo, modos, bibliotecaDatos, usaSql, relacionesPosibles, forzadas, faltan.join(',')]);
+
+  /** Cómo se genera el programa, para recordarlo. */
+  const datosDeGeneracion = (): DatosGeneracion => ({
+    miembro: miembro.trim().toUpperCase(),
+    tipo,
+    autor,
+    bibliotecaDatos: usaSql ? bibliotecaDatos : '',
+    archivos: elegidos.map((a) => ({ nombre: a, modo: modoDe(a) })),
+    relaciones: relacionesAGenerar.map(({ id, origen, destino, pares, fuente, filtros, lectura }) => ({ id, origen, destino, pares, fuente, ...(filtros ? { filtros } : {}), ...(lectura ? { lectura } : {}) })),
+  });
 
   const buscar = async (propia: boolean) => {
     setBusqueda(null);
@@ -174,21 +246,25 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
       } catch {
         // Sin almacenamiento: no se recuerda el autor.
       }
-      if (!abrirGenerado(resultado.cobol, tipo, miembro)) return;
+      if (regenerarDe) {
+        if (typeof window.confirm === 'function' && !window.confirm(`¿Volver a generar ${miembro}?\n\n${AVISO_PERDIDA}`)) return;
+        reemplazarGenerado(resultado.cobol, datosDeGeneracion());
+      } else if (!abrirGenerado(resultado.cobol, tipo, miembro, datosDeGeneracion())) return;
       // Un uso por relación, una tras otra: cada una guarda el catálogo completo.
       const usadas = relacionesAGenerar;
       void (async () => {
         for (const r of usadas) await useRelaciones.getState().registrarUso(r);
       })();
-    } else {
+    } else if (!regenerarDe) {
       nuevo(tipo, miembro);
-    }
+    } else return;
     onCerrar();
   };
 
   return (
-    <form className="formulario-flotante dialogo-nuevo-programa" role="dialog" aria-label="Nuevo programa" onSubmit={crear}>
-      <h3>Nuevo programa</h3>
+    <form className="formulario-flotante dialogo-nuevo-programa" role="dialog" aria-label={regenerarDe ? 'Archivos y relaciones del programa' : 'Nuevo programa'} onSubmit={crear}>
+      <h3>{regenerarDe ? `Archivos y relaciones de ${regenerarDe.miembro}` : 'Nuevo programa'}</h3>
+      {regenerarDe && <p className="tenue">Cambie los archivos, sus modos o las relaciones y pulse «Regenerar»: el programa se genera de nuevo y se pierde lo que tiene ahora.</p>}
       <label className="form-fila">
         <span className="form-etiqueta">Tipo</span>
         <select className="form-entrada" value={tipo} onChange={(e) => setTipo(e.target.value)}>
@@ -201,7 +277,7 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
       </label>
       <label className="form-fila">
         <span className="form-etiqueta">Miembro</span>
-        <input className="form-entrada" maxLength={10} value={miembro} onChange={(e) => setMiembro(e.target.value.toUpperCase())} autoFocus />
+        <input className="form-entrada" maxLength={10} value={miembro} readOnly={!!regenerarDe} onChange={(e) => setMiembro(e.target.value.toUpperCase())} autoFocus={!regenerarDe} />
       </label>
 
       {esCobol && (
@@ -275,6 +351,11 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
             </button>{' '}
             {busqueda}
           </p>
+          {faltan.length > 0 && (
+            <p className="form-error" role="alert">
+              {resultado?.error}
+            </p>
+          )}
           {elegidos.length >= 2 && (
             <p className="tenue">
               <button type="button" className="boton-secundario" onClick={() => setRelacionesAbiertas(true)} title="Ver cómo se relacionan los archivos marcados y unir sus campos">
@@ -291,22 +372,60 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
                 <p className="tenue">Guarde las relaciones en el diagrama (Relacionar archivos…) para generar su lectura en el programa.</p>
               ) : (
                 <>
-                  <p className="tenue">Con el archivo de origen cargado, cada relación marcada lee el de destino (nativo o SQL, según el modo de cada archivo).</p>
+                  <p className="tenue">
+                    Con el archivo padre (el de origen) cargado, cada relación marcada lee el hijo (nativo o SQL, según el modo de cada archivo). El programa trae
+                    RECORRER-RELACIONES, que las encadena.
+                  </p>
                   <ul className="lista-compacta">
                     {relacionesPosibles.map((r) => {
                       const c = clasificarRelacion(r, catalogo);
                       const campos = r.pares.map((x) => (x.origen === x.destino ? x.origen : `${x.origen}=${x.destino}`)).join(', ');
+                      const lectura = r.lectura ?? (c.cardinalidad === '1:1' ? 'uno' : 'varios');
+                      const otras = (porPareja.get(clavePareja(r.origen, r.destino)) ?? 0) > 1;
                       return (
                         <li key={r.id}>
                           <label>
                             <input
                               type="checkbox"
                               aria-label={`Generar lectura de ${r.origen} a ${r.destino} (${campos})`}
-                              checked={!sinGenerar.includes(r.id)}
-                              onChange={(e) => setSinGenerar((l) => (e.target.checked ? l.filter((x) => x !== r.id) : [...l, r.id]))}
+                              checked={marcada(r)}
+                              onChange={(e) => setForzadas((f) => ({ ...f, [r.id]: e.target.checked }))}
                             />{' '}
-                            {r.origen} → {r.destino} ({campos}) <span className="tenue">{c.problemas.some((p) => p.nivel === 'error') ? 'con errores' : c.cardinalidad}</span>
+                            {r.origen} → {r.destino} ({campos}){' '}
+                            <span className="tenue">
+                              {c.problemas.some((p) => p.nivel === 'error') ? 'con errores' : lectura === 'uno' ? '1:1' : '1:N'}
+                              {otras ? ' · hay otra relación entre estos archivos: marque solo la que necesite' : ''}
+                            </span>
                           </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+              {sinGuardar.length > 0 && (
+                <>
+                  <p className="tenue">Sin guardar (no se generan hasta guardarlas):</p>
+                  <ul className="lista-compacta" aria-label="Relaciones sin guardar">
+                    {sinGuardar.map((p) => {
+                      const r = p.elegida.relacion;
+                      const campos = r.pares.map((x) => (x.origen === x.destino ? x.origen : `${x.origen}=${x.destino}`)).join(', ');
+                      return (
+                        <li key={p.clave}>
+                          {r.origen} → {r.destino} ({campos}) <span className="tenue">{textoOrigen(p.elegida)}</span>{' '}
+                          <button
+                            type="button"
+                            className="boton-chico"
+                            aria-label={`Guardar la relación de ${r.origen} a ${r.destino}`}
+                            onClick={() =>
+                              void useRelaciones
+                                .getState()
+                                .guardar(r)
+                                .then((ok) => ok && setForzadas((f) => ({ ...f, [r.id]: true })))
+                            }
+                          >
+                            Guardar
+                          </button>
                         </li>
                       );
                     })}
@@ -333,7 +452,7 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
                 <span className="form-etiqueta">Autor</span>
                 <input className="form-entrada" value={autor} onChange={(e) => setAutor(e.target.value)} />
               </label>
-              {resultado?.error && (
+              {resultado?.error && faltan.length === 0 && (
                 <p className="form-error" role="alert">
                   {resultado.error}
                 </p>
@@ -351,8 +470,8 @@ function FormularioNuevoPrograma({ onCerrar }: { onCerrar: () => void }) {
       )}
 
       <div className="form-acciones">
-        <button type="submit" disabled={!valido || !!resultado?.error}>
-          Crear
+        <button type="submit" disabled={!valido || !!resultado?.error || (!!regenerarDe && elegidos.length === 0)}>
+          {regenerarDe ? 'Regenerar' : 'Crear'}
         </button>
         <button type="button" className="boton-secundario" onClick={onCerrar}>
           Cancelar
@@ -377,7 +496,13 @@ export function SeccionProgramas() {
   const listado = useProgramas((s) => s.listado);
   const irA = useProgramas((s) => s.irA);
   const conjunto = useConjuntoCrud((s) => s.conjunto);
+  const generacion = useProgramas((s) => s.generacion);
   const [nuevoAbierto, setNuevoAbierto] = useState(false);
+  const [regenerarAbierto, setRegenerarAbierto] = useState(false);
+  const cargarGeneraciones = useGeneraciones((s) => s.cargar);
+  useEffect(() => {
+    void cargarGeneraciones();
+  }, [cargarGeneraciones]);
   // El panel de problemas (formato y compilación) ocupa 340 px: en una ventana angosta tapa el fuente, así que
   // parte cerrado y se abre con el botón o cuando llega un listado del compilador.
   const [panelAbierto, setPanelAbierto] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1280);
@@ -400,6 +525,34 @@ export function SeccionProgramas() {
 
   const problemas = revision.length + mensajes.filter((m) => m.nivel === 'error').length;
   const st = useProgramas.getState;
+
+  /**
+   * Un programa generado con archivos no cambia de tipo a ciegas: el texto depende del tipo (con SQL o sin él).
+   * Se ofrece volver a generarlo; si no, se puede cambiar solo el tipo.
+   */
+  const cambiarTipoPrograma = (nuevo: string) => {
+    const s = st();
+    const g = s.generacion;
+    if (!g || !esTipoCobol(nuevo) || nuevo === s.info?.tipo) {
+      s.cambiarTipo(nuevo);
+      return;
+    }
+    const aGenerar = conTipo({ ...g, miembro: s.miembro }, nuevo);
+    if (window.confirm(`Este programa se generó con archivos y su texto depende del tipo.\n\n¿Volver a generarlo como ${nuevo}${esTipoSql(g.tipo) && !esTipoSql(nuevo) ? ' (los archivos pasan a E/S nativa)' : ''}?\n\n${AVISO_PERDIDA}`)) {
+      const r = regenerar(aGenerar, useTablas.getState().catalogo);
+      if (r.error) {
+        useProgramas.setState({ error: `No se pudo regenerar como ${nuevo}: ${r.error}` });
+        return;
+      }
+      s.reemplazarGenerado(r.cobol, aGenerar);
+      useGuardado.setState({
+        mensaje: `Programa generado de nuevo como ${nuevo}.${r.advertencias.length > 0 ? ` Avisos: ${r.advertencias.join(' ')}` : ''}`,
+        tipo: 'ok',
+      });
+    } else if (window.confirm(`¿Cambiar solo el tipo a ${nuevo}, sin volver a generar?\n\nEl texto queda igual y puede no compilar con ese tipo (por ejemplo, con EXEC SQL en un tipo sin SQL).`)) {
+      s.cambiarTipo(nuevo);
+    }
+  };
   const titulo = texto === null ? '' : origen === 'crud' ? `${miembro} (programa del CRUD)` : (nombreArchivo ?? `${miembro} (nuevo)`);
 
   return (
@@ -439,7 +592,7 @@ export function SeccionProgramas() {
             </label>
             <label className="programa-dato">
               <span className="tenue">Tipo</span>
-              <select className="form-entrada" aria-label="Tipo del programa" value={info?.tipo ?? ''} onChange={(e) => st().cambiarTipo(e.target.value)}>
+              <select className="form-entrada" aria-label="Tipo del programa" value={info?.tipo ?? ''} onChange={(e) => cambiarTipoPrograma(e.target.value)}>
                 {Object.values(TIPOS_PROGRAMA).map((t) => (
                   <option key={t.tipo} value={t.tipo}>
                     {t.tipo}
@@ -447,6 +600,16 @@ export function SeccionProgramas() {
                 ))}
               </select>
             </label>
+            {generacion && (
+              <button
+                type="button"
+                className="boton-secundario"
+                title="Ver los archivos y las relaciones con que se generó este programa, cambiarlos y volver a generarlo"
+                onClick={() => setRegenerarAbierto(true)}
+              >
+                Archivos y relaciones…
+              </button>
+            )}
             <span className="app-archivo" title={ruta ?? titulo}>
               {modificado && <span aria-label="con cambios sin guardar">● </span>}
               {titulo}
@@ -464,6 +627,7 @@ export function SeccionProgramas() {
         </div>
       )}
       {nuevoAbierto && <FormularioNuevoPrograma onCerrar={() => setNuevoAbierto(false)} />}
+      {regenerarAbierto && generacion && <FormularioNuevoPrograma regenerarDe={{ ...generacion, miembro }} onCerrar={() => setRegenerarAbierto(false)} />}
 
       <div className={`app-cuerpo app-cuerpo-edicion app-cuerpo-programas${panelAbierto ? '' : ' panel-cerrado'}`}>
         <aside className="app-lateral">
@@ -485,6 +649,7 @@ export function SeccionProgramas() {
                   <li key={a.ruta} className={a.nombre === nombreArchivo ? 'activo' : ''} onClick={() => void st().cargarArchivo(a)} title={a.nombre}>
                     <span className="archivo-nombre">{a.miembro}</span>
                     <span className="etq">{a.info.tipo}</span>
+                    <BotonEliminarFila nombre={a.nombre} alEliminar={() => void eliminarPrograma(a)} />
                   </li>
                 ))}
               </ul>

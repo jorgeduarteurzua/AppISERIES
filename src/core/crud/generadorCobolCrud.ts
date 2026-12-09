@@ -12,8 +12,8 @@
  */
 
 import { expresionAsignar, expresionLeer, tokensFormato } from './fechaHora';
-import { nombreLlaveOculta, nombresRegistros } from './generadorPantallaCrud';
-import { LARGO_CODIGO_AYUDA, LARGO_DESCRIPCION_AYUDA, ajustarEncabezado, textoSimple } from './planCrud';
+import { CAMPO_RRN_OCULTO, nombreDetallePagina, nombreLlaveOculta, nombresRegistros } from './generadorPantallaCrud';
+import { INDICADORES_VISOR, INDICADOR_AVPAG, INDICADOR_REPAG, LARGO_CODIGO_AYUDA, LARGO_DESCRIPCION_AYUDA, ajustarEncabezado, textoSimple } from './planCrud';
 import type { AccionTecla, AyudaPlan, CampoCrud, ModoDetalle, PlanCrud, TeclaCrud } from './planCrud';
 import { LARGO_MINIMO_EMAIL } from './validacionesCrud';
 import type { ValidacionPlan } from './validacionesCrud';
@@ -306,7 +306,7 @@ function horaDesdeHt(c: CampoCrud): string[] {
 }
 
 /** Párrafos FMT-xxx (de la variable al texto de la pantalla) y PRS-xxx (del texto a la variable). */
-function parrafosFechaHora(c: CampoCrud, ctlDet: string, indicador: number | null): string[] {
+function parrafosFechaHora(c: CampoCrud, ctlDet: string, indicador: number | null, multiPagina = false): string[] {
   const fh = c.fechaHora;
   if (!fh) return [];
   const esFecha = fh.tipo === 'fecha';
@@ -381,6 +381,7 @@ function parrafosFechaHora(c: CampoCrud, ctlDet: string, indicador: number | nul
   t.push(
     areaB('ELSE', 1),
     areaB('MOVE "S" TO ERROR-WS', 2),
+    ...(multiPagina ? errorPagina(c.pagina, 2) : []),
     ...(indicador ? [areaB(`MOVE I-ON TO IN${indicador} OF ${ctlDet}-O-INDIC`, 2)] : []),
     areaB('IF MENSAJE-WS = SPACES', 2),
     ...mover(`${nombreTexto === 'fecha' ? 'Fecha' : 'Hora'} no valida: ${c.etiqueta}`, 'MENSAJE-WS', 3),
@@ -397,21 +398,27 @@ function parrafosFechaHora(c: CampoCrud, ctlDet: string, indicador: number | nul
 // Validaciones de los campos del detalle
 // ---------------------------------------------------------------------------
 
-const indicadoresError = (plan: PlanCrud): number[] =>
-  plan.validaciones.flatMap((v) => (v.indicador ? [v.indicador] : []));
+/** Indicadores de error de las validaciones; con `pagina`, solo los de los campos de esa página. */
+const indicadoresError = (plan: PlanCrud, pagina?: number): number[] =>
+  plan.validaciones.flatMap((v) => (v.indicador && (pagina === undefined || v.campo.pagina === pagina) ? [v.indicador] : []));
 
 /** Receptores de un MOVE I-OFF que ya empezó: los indicadores de error desde `desde`. */
-function apagarErrores(plan: PlanCrud, det: string, nivel: number, desde = 0): string[] {
-  return indicadoresError(plan)
+function apagarErrores(plan: PlanCrud, det: string, nivel: number, desde = 0, pagina?: number): string[] {
+  return indicadoresError(plan, pagina)
     .slice(desde)
     .map((n) => areaB(`IN${n} OF ${det}-O-INDIC`, nivel));
 }
 
 /** MOVE I-OFF a todos los indicadores de error (nada si no hay). */
-function apagarTodosLosErrores(plan: PlanCrud, det: string): string[] {
-  const ind = indicadoresError(plan);
+function apagarTodosLosErrores(plan: PlanCrud, det: string, pagina?: number): string[] {
+  const ind = indicadoresError(plan, pagina);
   if (ind.length === 0) return [];
-  return [areaB(`MOVE I-OFF TO IN${ind[0]} OF ${det}-O-INDIC`), ...apagarErrores(plan, det, 6, 1)];
+  return [areaB(`MOVE I-OFF TO IN${ind[0]} OF ${det}-O-INDIC`), ...apagarErrores(plan, det, 6, 1, pagina)];
+}
+
+/** Con varias páginas: guarda la página del primer campo con error, para volver a ella. */
+function errorPagina(pagina: number, nivel: number): string[] {
+  return [areaB('IF PAG-ERR-WS = 0', nivel), areaB(`MOVE ${pagina} TO PAG-ERR-WS`, nivel + 1), areaB('END-IF', nivel)];
 }
 
 const largoEmail = (plan: PlanCrud): number =>
@@ -448,9 +455,10 @@ function areasValidacion(plan: PlanCrud): string[] {
 }
 
 /** Marca el campo con error y deja el mensaje si es el primero. */
-function errorDeCampo(v: ValidacionPlan, det: string, mensaje: string, nivel: number): string[] {
+function errorDeCampo(v: ValidacionPlan, det: string, mensaje: string, nivel: number, multiPagina = false): string[] {
   return [
     areaB('MOVE "S" TO ERROR-WS', nivel),
+    ...(multiPagina ? errorPagina(v.campo.pagina, nivel) : []),
     ...(v.indicador ? [areaB(`MOVE I-ON TO IN${v.indicador} OF ${det}-O-INDIC`, nivel)] : []),
     areaB('IF MENSAJE-WS = SPACES', nivel),
     ...mover(mensaje, 'MENSAJE-WS', nivel + 1),
@@ -475,7 +483,7 @@ function mensajeRequerido(v: ValidacionPlan): string {
 }
 
 /** Revisión de la regla de un campo con valor. */
-function revisarRegla(v: ValidacionPlan, det: string, nivel: number): string[] {
+function revisarRegla(v: ValidacionPlan, det: string, nivel: number, multi = false): string[] {
   const c = v.campo;
   const variable = sufijo(c, 'WS');
   const regla = v.regla;
@@ -487,14 +495,14 @@ function revisarRegla(v: ValidacionPlan, det: string, nivel: number): string[] {
         areaB(`MOVE ${variable} TO EM-TEXTO`, nivel),
         areaB('PERFORM VALIDA-EMAIL', nivel),
         areaB('IF EM-VALIDA = "N"', nivel),
-        ...errorDeCampo(v, det, `Email no valido: ${e}.`, nivel + 1),
+        ...errorDeCampo(v, det, `Email no valido: ${e}.`, nivel + 1, multi),
         areaB('END-IF', nivel),
       ];
     case 'rango':
       return [
         areaB(`IF ${variable} < ${regla.minimo}`, nivel),
         areaB(`OR ${variable} > ${regla.maximo}`, nivel + 1),
-        ...errorDeCampo(v, det, `${e} debe estar entre ${regla.minimo} y ${regla.maximo}.`, nivel + 1),
+        ...errorDeCampo(v, det, `${e} debe estar entre ${regla.minimo} y ${regla.maximo}.`, nivel + 1, multi),
         areaB('END-IF', nivel),
       ];
     case 'valores': {
@@ -503,7 +511,7 @@ function revisarRegla(v: ValidacionPlan, det: string, nivel: number): string[] {
         ...regla.valores.map((x, i) =>
           areaB(`${i === 0 ? 'IF' : 'AND'} ${variable} NOT = ${literal(x)}`, i === 0 ? nivel : nivel + 1),
         ),
-        ...errorDeCampo(v, det, `${e}: use ${regla.valores.join(', ')}.`, nivel + 1),
+        ...errorDeCampo(v, det, `${e}: use ${regla.valores.join(', ')}.`, nivel + 1, multi),
         areaB('END-IF', nivel),
       ];
     }
@@ -516,14 +524,15 @@ function revisarRegla(v: ValidacionPlan, det: string, nivel: number): string[] {
         areaB(`WHERE ${regla.columna} = :${variable}`, nivel + 2),
         areaB('END-EXEC', nivel),
         areaB('IF SQLCODE NOT = 0 OR CUENTA-WS = 0', nivel),
-        ...errorDeCampo(v, det, `${e} no existe en ${regla.tabla}.`, nivel + 1),
+        ...errorDeCampo(v, det, `${e} no existe en ${regla.tabla}.`, nivel + 1, multi),
         areaB('END-IF', nivel),
       ];
   }
 }
 
 /** VALIDAR-DETALLE (después de PANTALLA-A-REGISTRO) y VALIDA-EMAIL si hace falta. */
-function parrafosValidacion(plan: PlanCrud, det: string): string[] {
+function parrafosValidacion(plan: PlanCrud, detDe: (c: CampoCrud) => string): string[] {
+  const multi = plan.diseno.paginas.length > 1;
   const t: string[] = [
     ...parrafo('VALIDAR-DETALLE'),
     comentario(' Revisa los campos antes de grabar. Marca cada campo con error'),
@@ -532,10 +541,11 @@ function parrafosValidacion(plan: PlanCrud, det: string): string[] {
   for (const v of plan.validaciones) {
     if (v.requerido === 'no' && !v.regla) continue;
     t.push(comentario(` ${v.campo.nombrePantalla}`));
+    const det = detDe(v.campo);
     const vacio = condicionVacio(v, det);
-    const regla = revisarRegla(v, det, 1);
+    const regla = revisarRegla(v, det, 1, multi);
     if (v.requerido !== 'no') {
-      t.push(areaB(`IF ${vacio}`), ...errorDeCampo(v, det, mensajeRequerido(v), 1));
+      t.push(areaB(`IF ${vacio}`), ...errorDeCampo(v, det, mensajeRequerido(v), 1, multi));
     } else {
       t.push(areaB(`IF ${vacio}`), areaB('CONTINUE', 1));
     }
@@ -686,7 +696,10 @@ export function generarCobolCrud(plan: PlanCrud): string {
   const programa = o.nombrePrograma.toUpperCase();
   const dspf = o.nombrePantalla.toUpperCase();
   const autor = textoSimple(o.autor) || 'AppISERIES';
-  const llave1 = plan.llaves[0];
+  // El detalle puede tener varias páginas (un formato por página): cada campo se escribe y se lee en la suya.
+  const multi = d.paginas.length > 1;
+  const detPag = (n: number): string => nombreDetallePagina(d.ventana, n);
+  const detDe = (c: CampoCrud): string => detPag(c.pagina);
   const noLlave = plan.detalle.filter((c) => !c.llave);
   const teclas = plan.teclas;
   const tecla = (a: AccionTecla): TeclaCrud | undefined => teclas.find((t) => t.accion === a);
@@ -700,6 +713,10 @@ export function generarCobolCrud(plan: PlanCrud): string {
   const largoLinea = d.totalLinea + d.visible;
   const mensajeLargo = Math.max(d.anchoTexto, d.anchoTextoDetalle);
   const t: string[] = [];
+  const opcionesValidas = [...(plan.modificable ? ['2'] : []), '4', '5', ...plan.textosLargos.map((tl) => tl.opcion)]
+    .join(', ')
+    .replace(/, ([^,]+)$/, ' o $1');
+  const largoTextoLargo = Math.max(0, ...plan.textosLargos.map((tl) => Math.ceil(tl.campo.longitud / d.visor.ancho) * d.visor.ancho));
 
   const colSql = (c: CampoCrud): string => expresionLeer(c.nombre, almacenamientoDe(c));
   const valorSql = (c: CampoCrud, variable: string): string =>
@@ -751,6 +768,22 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaA('77 ERROR-WS              PIC X(1).'),
     areaA('77 HAY-REG               PIC X(1).'),
     areaA('77 HAY-MAS               PIC X(1).'),
+    ...(plan.textosLargos.length > 0
+      ? [
+          areaA('77 TL-LARGO              PIC 9(5).'),
+          areaA('77 TL-I                  PIC 9(5).'),
+          areaA('77 FIN-VER               PIC X(1).'),
+          // Múltiplo del largo de la línea: la última línea se mueve entera, con blancos al final.
+          areaA(`77 TL-TEXTO              PIC X(${largoTextoLargo}).`),
+        ]
+      : []),
+    ...(multi
+      ? [
+          areaA('77 PAGINA-WS             PIC 9 VALUE 1.'),
+          areaA('77 PAG-ERR-WS            PIC 9 VALUE 0.'),
+          areaA('77 PAG-TECLA-WS          PIC X(1).'),
+        ]
+      : []),
     areaA(`77 MENSAJE-WS            PIC X(${mensajeLargo}).`),
     areaA('77 SQLCODE-ED            PIC -(8)9.'),
     areaA('77 OFFSET-WS             PIC 9(4) VALUE 1.'),
@@ -763,10 +796,11 @@ export function generarCobolCrud(plan: PlanCrud): string {
       areaA(`77 COL-CANT              PIC 9(3) VALUE ${d.pasos.length}.`),
     );
   }
-  if (plan.posicionable) {
+  // Posicionador: el valor de cada campo y el último usado (si cambia, la lista se vuelve a cargar).
+  for (const ps of plan.posicion) {
     t.push(
-      areaA(`77 POSICION-WS           PIC ${pic(llave1)}.`),
-      areaA(`77 POSICION-ANT-WS       PIC ${pic(llave1)}.`),
+      areaA(`77 ${`${ps.nombre}-WS`.padEnd(21)} PIC ${pic(ps.campo)}.`),
+      areaA(`77 ${`${ps.nombre}-ANT-WS`.padEnd(21)} PIC ${pic(ps.campo)}.`),
     );
   }
   if (plan.ayudas.length > 0) {
@@ -886,9 +920,12 @@ export function generarCobolCrud(plan: PlanCrud): string {
     comentario(' Llave del registro elegido'),
     areaA('01 LLAVE-WS.'),
     ...plan.llaves.map((c) => elemento('05', sufijo(c, 'LW'), pic(c))),
+    // El registro se identifica por su numero relativo en la tabla (RRN): la llave puede repetirse.
+    elemento('05', 'RRN-LW', 'S9(10)'),
     '',
     comentario(' Fila de la lista (cursor C1)'),
     areaA('01 FILA-SQL.'),
+    elemento('05', 'FILA-RRN-SQ', 'S9(10)'),
     ...sqCampos.map((c) => elemento('05', sufijo(c, 'SQ'), pic(c))),
     '',
   );
@@ -905,6 +942,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaA(`   05 FILA-LISTA OCCURS ${d.maxFilas} TIMES.`),
     elemento('10', 'FL-LINEA', `X(${largoLinea})`, 13),
     ...plan.llaves.map((c, i) => elemento('10', `FL-K${i + 1}`, pic(c), 13)),
+    elemento('10', 'FL-RRN', 'S9(10)', 13),
     '',
   );
   if (d.desplaza) {
@@ -921,6 +959,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaA('   05 SEL-ENTRADA OCCURS 100 TIMES.'),
     elemento('10', 'SEL-OPC', 'X(1)', 13),
     ...plan.llaves.map((c, i) => elemento('10', `SEL-K${i + 1}`, pic(c), 13)),
+    elemento('10', 'SEL-RRN', 'S9(10)', 13),
     '',
   );
   const copias: Array<[string, boolean, boolean, boolean]> = [
@@ -928,8 +967,13 @@ export function generarCobolCrud(plan: PlanCrud): string {
     [nom.control, true, true, true],
     [nom.sfl, true, true, false],
     [nom.mensaje, false, true, false],
-    [nom.detalle, true, true, true],
+    ...d.paginas.map((pg): [string, boolean, boolean, boolean] => [detPag(pg.numero), true, true, true]),
     [nom.ayuda, true, true, false],
+    ...plan.textosLargos.flatMap((tl): Array<[string, boolean, boolean, boolean]> => [
+      // El control no tiene campos de entrada: sin copia -I (un 01 vacío da LBL1236).
+      [tl.ctl, false, true, true],
+      [tl.sfl, false, true, false],
+    ]),
   ];
   for (const [f, entrada, salida, indicadores] of copias) {
     if (entrada) t.push(areaA(`01 ${f}-II.`), areaA(`   COPY DDS-${f}-I       OF ${dspf}.`));
@@ -954,7 +998,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     comentario(),
     ...parrafo('INICIO'),
     areaB('OPEN I-O PANTALLA.'),
-    ...[CTL, nom.mensaje, SFL, DET, nom.ayuda].flatMap((f) =>
+    ...[CTL, nom.mensaje, SFL, ...d.paginas.map((pg) => detPag(pg.numero)), nom.ayuda].flatMap((f) =>
       f === nom.mensaje ? vaciar(`${f}-OO`) : [...vaciar(`${f}-II`), ...vaciar(`${f}-OO`)],
     ),
     areaB('MOVE SPACES           TO SALIR-WS MENSAJE-WS ENCAB-LINEA'),
@@ -964,9 +1008,10 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB(`IN32 OF ${CTL}-O-INDIC`, 9),
     areaB(`IN40 OF ${DET}-O-INDIC`, 9),
     areaB(`IN41 OF ${DET}-O-INDIC`, 9),
+    ...d.paginas.slice(1).map((pg) => areaB(`IN40 OF ${detPag(pg.numero)}-O-INDIC`, 9)),
   );
-  if (plan.posicionable) {
-    t.push(areaB(`MOVE ${llave1.clase === 'A' ? 'SPACES' : 'ZEROES'}           TO POSICION-ANT-WS`));
+  for (const ps of plan.posicion) {
+    t.push(areaB(`MOVE ${ps.campo.clase === 'A' ? 'SPACES' : 'ZEROES'}           TO ${ps.nombre}-ANT-WS`));
   }
   if (d.desplaza) {
     d.pasos.forEach((paso, i) => t.push(areaB(`MOVE ${paso} TO COL-POS(${i + 1})`)));
@@ -979,6 +1024,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     t.push(comentario(' Registro ficticio: deja la pantalla de fondo para las ventanas'));
     t.push(areaB(`WRITE R-PANTALLA FORMAT "${nom.ficticio}" END-WRITE`));
   }
+  for (const tl of plan.textosLargos) t.push(...vaciar(`${tl.ctl}-OO`), ...vaciar(`${tl.sfl}-OO`));
   t.push(areaB('PERFORM CARGAR-LISTA.'), comentario());
 
   // PROCESO: la lista y sus teclas.
@@ -1002,7 +1048,12 @@ export function generarCobolCrud(plan: PlanCrud): string {
   ramas.push(comentario(' Agregue aqui nuevas teclas: WHEN Fnn y PERFORM de su parrafo.'));
   const intro = ['PERFORM ATENDER-OPCIONES'];
   if (plan.posicionable) {
-    intro.push(`IF POSICION OF ${CTL}-II NOT = POSICION-ANT-WS`, '   PERFORM CARGAR-LISTA', 'END-IF');
+    // Si cambió cualquiera de los campos del posicionador, la lista se carga desde ahí.
+    intro.push(
+      ...plan.posicion.map((ps, i) => `${i === 0 ? 'IF' : '   OR'} ${ps.nombre} OF ${CTL}-II NOT = ${ps.nombre}-ANT-WS`),
+      '   PERFORM CARGAR-LISTA',
+      'END-IF',
+    );
   }
   rama('INTRO', ...intro);
   rama('OTHER', 'CONTINUE');
@@ -1024,13 +1075,14 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB(`READ  PANTALLA   INTO ${CTL}-II FORMAT "${CTL}"`),
     areaB(`INDICATORS ARE ${CTL}-I-INDIC END-READ`, 7),
   );
-  if (plan.posicionable) t.push(areaB(`MOVE POSICION OF ${CTL}-II TO POSICION OF ${CTL}-OO`));
+  for (const ps of plan.posicion) t.push(areaB(`MOVE ${ps.nombre} OF ${CTL}-II TO ${ps.nombre} OF ${CTL}-OO`));
   t.push(areaB('EVALUATE TRUE'), ...ramas, areaB('END-EVALUATE.'), comentario());
 
   t.push(...parrafo('TERMINO'), areaB('CLOSE PANTALLA.'), comentario());
 
   // --- Lista ---
-  const columnasSql = d.columnasLista.length === 0 ? [] : sqCampos.map(colSql);
+  // RRN(TBL) va primero: el registro relativo identifica cada fila aunque la llave se repita.
+  const columnasSql = d.columnasLista.length === 0 ? [] : ['RRN(TBL)', ...sqCampos.map(colSql)];
   const cursorCols = listaConPrefijo(columnasSql, 'SELECT ', 55);
   const ordenar = listaConPrefijo(
     plan.llaves.map((k) => `${k.nombre}${k.descendente ? ' DESC' : ''}`),
@@ -1038,19 +1090,36 @@ export function generarCobolCrud(plan: PlanCrud): string {
     55,
   );
   t.push(...parrafo('CARGAR-LISTA'), areaB('MOVE ZEROES TO CANT-FILAS'));
-  if (plan.posicionable) {
-    t.push(
-      areaB(`MOVE POSICION OF ${CTL}-II TO POSICION-WS`),
-      areaB('MOVE POSICION-WS TO POSICION-ANT-WS'),
-    );
+  for (const ps of plan.posicion) {
+    t.push(areaB(`MOVE ${ps.nombre} OF ${CTL}-II TO ${ps.nombre}-WS`), areaB(`MOVE ${ps.nombre}-WS TO ${ps.nombre}-ANT-WS`));
   }
   t.push(
     areaB('EXEC SQL'),
     areaB('DECLARE C1 CURSOR FOR', 1),
     ...cursorCols.map((l) => areaB(l, 2)),
-    areaB(`  FROM ${plan.tablaSql}`, 2),
+    areaB(`  FROM ${plan.tablaSql} TBL`, 2),
   );
-  if (plan.posicionable) t.push(areaB(` WHERE ${llave1.nombre} >= :POSICION-WS`, 2));
+  // Desde los valores del posicionador, en el orden de la llave: K1 > P1, o K1 = P1 y K2 > P2, ... o todos iguales
+  // y el último >= (con una llave descendente, < y <=).
+  if (plan.posicionable) {
+    const ps = plan.posicion;
+    const mayor = (k: CampoCrud, ultimo: boolean) => (k.descendente ? (ultimo ? '<=' : '<') : ultimo ? '>=' : '>');
+    if (ps.length === 1) {
+      t.push(areaB(` WHERE ${ps[0].campo.nombre} ${mayor(ps[0].campo, true)} :${ps[0].nombre}-WS`, 2));
+    } else {
+      ps.forEach((x, i) => {
+        const terminos = [
+          ...ps.slice(0, i).map((y) => `${y.campo.nombre} = :${y.nombre}-WS`),
+          `${x.campo.nombre} ${mayor(x.campo, i === ps.length - 1)} :${x.nombre}-WS`,
+        ];
+        terminos.forEach((tx, j) => {
+          const inicio = j === 0 ? `${i === 0 ? ' WHERE' : '    OR'} (` : '        ';
+          const fin = j === terminos.length - 1 ? ')' : ' AND';
+          t.push(areaB(`${inicio}${tx}${fin}`, 2));
+        });
+      });
+    }
+  }
   t.push(
     ...ordenar.map((l) => areaB(l, 2)),
     areaB('END-EXEC'),
@@ -1111,6 +1180,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
       t.push(areaB(`MOVE ${sufijo(c, 'SQ')} TO ${destino}`));
     }
   }
+  t.push(areaB('MOVE FILA-RRN-SQ TO FL-RRN(CANT-FILAS)'));
   plan.llaves.forEach((c, i) => {
     t.push(areaB(`MOVE ${sufijo(c, 'SQ')} TO FL-K${i + 1}(CANT-FILAS)${i === plan.llaves.length - 1 ? '.' : ''}`));
   });
@@ -1126,6 +1196,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB('MOVE FL-LINEA(I)(OFFSET-WS:ANCHO-VIS)', 1),
     areaB(`TO DETSFL OF ${SFL}-OO`, 4),
     ...plan.llaves.map((_, i) => areaB(`MOVE FL-K${i + 1}(I) TO ${nombreLlaveOculta(i)} OF ${SFL}-OO`, 1)),
+    areaB(`MOVE FL-RRN(I) TO ${CAMPO_RRN_OCULTO} OF ${SFL}-OO`, 1),
     areaB('ADD 1 TO NREL', 1),
     areaB(`WRITE SUBFILE R-PANTALLA FROM ${SFL}-OO FORMAT "${SFL}"`, 1),
     // Sin INVALID KEY el compilador da LBL0412 (gravedad 20). La lista no pasa de SFLSIZ.
@@ -1186,6 +1257,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     ...plan.llaves.map((_, i) =>
       areaB(`MOVE ${nombreLlaveOculta(i)} OF ${SFL}-II TO SEL-K${i + 1}(CANT-SEL)`, 2),
     ),
+    areaB(`MOVE ${CAMPO_RRN_OCULTO} OF ${SFL}-II TO SEL-RRN(CANT-SEL)`, 2),
     areaB('END-IF', 1),
     ...leerSeleccion(1),
     areaB('END-PERFORM'),
@@ -1197,6 +1269,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     comentario(),
     ...parrafo('EJECUTA-OPCION'),
     ...plan.llaves.map((c, i) => areaB(`MOVE SEL-K${i + 1}(I) TO ${sufijo(c, 'LW')}`)),
+    areaB('MOVE SEL-RRN(I) TO RRN-LW'),
     areaB('EVALUATE SEL-OPC(I)'),
     areaB('WHEN "2"', 1),
     ...(plan.modificable
@@ -1208,8 +1281,9 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB('WHEN "5"', 1),
     areaB('MOVE "C" TO MODO-WS', 2),
     areaB('PERFORM ABRIR-REGISTRO', 2),
+    ...plan.textosLargos.flatMap((tl) => [areaB(`WHEN "${tl.opcion}"`, 1), areaB(`PERFORM VER-${tl.campo.nombrePantalla}`, 2)]),
     areaB('WHEN OTHER', 1),
-    ...mover('Opcion no valida: use 2, 4 o 5.', 'MENSAJE-WS', 2),
+    ...mover(`Opcion no valida: use ${opcionesValidas}.`, 'MENSAJE-WS', 2),
     areaB('END-EVALUATE.'),
     comentario(),
     ...parrafo('REGISTRO-BAJO-CURSOR'),
@@ -1218,6 +1292,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB(`AND REGREL OF ${CTL}-II <= CANT-FILAS`, 2),
     areaB(`MOVE REGREL OF ${CTL}-II TO I`, 1),
     ...plan.llaves.map((c, i) => areaB(`MOVE FL-K${i + 1}(I) TO ${sufijo(c, 'LW')}`, 1)),
+    areaB('MOVE FL-RRN(I) TO RRN-LW', 1),
     areaB('MOVE "S" TO HAY-REG', 1),
     areaB('ELSE'),
     ...mover('Ubique el cursor sobre un registro.', 'MENSAJE-WS', 1),
@@ -1239,10 +1314,8 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB('EXEC SQL'),
     ...listaConPrefijo(columnasDetalle, 'SELECT ', 58).map((l) => areaB(l, 1)),
     areaB('  INTO :REGISTRO-WS', 1),
-    areaB(`  FROM ${plan.tablaSql}`, 1),
-    ...plan.llaves.map((k, i) =>
-      areaB(`${i === 0 ? ' WHERE' : '   AND'} ${k.nombre} = ${valorSql(k, `:${sufijo(k, 'LW')}`)}`, 1),
-    ),
+    areaB(`  FROM ${plan.tablaSql} TBL`, 1),
+    areaB(' WHERE RRN(TBL) = :RRN-LW', 1),
     areaB('END-EXEC.'),
     comentario(),
     ...parrafo('ABRIR-REGISTRO'),
@@ -1266,15 +1339,19 @@ export function generarCobolCrud(plan: PlanCrud): string {
     comentario(),
   );
 
-  // CONFIGURA-DETALLE: indicadores, título y leyenda según el modo.
+  // CONFIGURA-DETALLE: indicadores, título y leyenda según el modo (en todas las páginas).
   const modoConfig = (m: ModoDetalle): string[] => {
     const lineas: string[] = [areaB(`WHEN "${m}"`, 1)];
+    // Las llaves de la primera página son las únicas que se protegen al modificar (41).
     if (m === 'M') lineas.push(areaB(`MOVE I-ON TO IN41 OF ${DET}-O-INDIC`, 2));
-    if (m === 'C' || m === 'E') lineas.push(areaB(`MOVE I-ON TO IN40 OF ${DET}-O-INDIC`, 2));
-    lineas.push(...mover(TITULO_MODO[m], `TITULO OF ${DET}-OO`, 2));
-    const leyendas = d.leyendasDetalle[m];
-    for (let i = 0; i < d.nLineasLeyendaDetalle; i++) {
-      lineas.push(...mover(leyendas[i] ?? '', `${i === 0 ? 'LEYENDA' : 'LEYENDA2'} OF ${DET}-OO`, 2));
+    for (const pg of d.paginas) {
+      const det = detPag(pg.numero);
+      if (m === 'C' || m === 'E') lineas.push(areaB(`MOVE I-ON TO IN40 OF ${det}-O-INDIC`, 2));
+      lineas.push(...mover(TITULO_MODO[m], `TITULO OF ${det}-OO`, 2));
+      const leyendas = d.leyendasDetalle[m];
+      for (let i = 0; i < d.nLineasLeyendaDetalle; i++) {
+        lineas.push(...mover(leyendas[i] ?? '', `${i === 0 ? 'LEYENDA' : 'LEYENDA2'} OF ${det}-OO`, 2));
+      }
     }
     return lineas;
   };
@@ -1282,7 +1359,11 @@ export function generarCobolCrud(plan: PlanCrud): string {
     ...parrafo('CONFIGURA-DETALLE'),
     areaB(`MOVE I-OFF TO IN40 OF ${DET}-O-INDIC`),
     areaB(`IN41 OF ${DET}-O-INDIC`, 6),
-    ...apagarErrores(plan, DET, 6),
+    ...apagarErrores(plan, DET, 6, 0, multi ? 1 : undefined),
+    ...d.paginas.slice(1).flatMap((pg) => [
+      areaB(`MOVE I-OFF TO IN40 OF ${detPag(pg.numero)}-O-INDIC`),
+      ...apagarErrores(plan, detPag(pg.numero), 6, 0, pg.numero),
+    ]),
     areaB('EVALUATE MODO-WS'),
     ...MODOS.flatMap(modoConfig),
     areaB('END-EVALUATE.'),
@@ -1294,6 +1375,11 @@ export function generarCobolCrud(plan: PlanCrud): string {
   const ramaDet = (condicion: string, ...sentencias: string[]): void => {
     ramasDet.push(areaB(`WHEN ${condicion}`, 2), ...sentencias.map((s) => areaB(s, 3)));
   };
+  // AvPág y RePág van primero: no son teclas de función.
+  if (multi) {
+    ramaDet('PAG-TECLA-WS = "A"', 'PERFORM PAGINA-SIGUIENTE');
+    ramaDet('PAG-TECLA-WS = "R"', 'PERFORM PAGINA-ANTERIOR');
+  }
   if (tecla('salir')) ramaDet(f('salir'), 'MOVE "S" TO SALIR-DT SALIR-WS');
   if (tecla('volver')) ramaDet(f('volver'), 'MOVE "S" TO SALIR-DT');
   if (tecla('ayuda')) ramaDet(f('ayuda'), 'PERFORM MUESTRA-AYUDA');
@@ -1328,24 +1414,107 @@ export function generarCobolCrud(plan: PlanCrud): string {
   for (const k of personalizadas.filter((x) => x.donde !== 'lista')) ramaDet(`F${k.numero}`, `PERFORM ACCION-F${k.numero}`);
   ramasDet.push(comentario(' Agregue aqui nuevas teclas: WHEN Fnn y PERFORM de su parrafo.'));
   ramaDet('OTHER', 'IF MODO-WS = "A" OR MODO-WS = "M"', '   PERFORM PANTALLA-A-REGISTRO', '   PERFORM REGISTRO-A-PANTALLA', 'END-IF');
-
+  if (multi) {
+    t.push(
+      ...parrafo('MOSTRAR-DETALLE'),
+      areaB('PERFORM CONFIGURA-DETALLE'),
+      areaB('MOVE "N" TO SALIR-DT'),
+      areaB('MOVE 1 TO PAGINA-WS'),
+      areaB('PERFORM UNTIL SALIR-DT = "S"'),
+      areaB('PERFORM ESCRIBE-PAGINA', 1),
+      areaB('PERFORM LEE-PAGINA', 1),
+      areaB('EVALUATE TRUE', 1),
+      ...ramasDet,
+      areaB('END-EVALUATE', 1),
+      areaB('END-PERFORM'),
+      areaB('MOVE ZEROES TO MDTO.'),
+      comentario(),
+      // Un formato por página: se escribe y se lee el de la página actual.
+      ...parrafo('ESCRIBE-PAGINA'),
+      areaB('EVALUATE PAGINA-WS'),
+      ...d.paginas.flatMap((pg) => {
+        const det = detPag(pg.numero);
+        return [
+          areaB(`WHEN ${pg.numero}`, 1),
+          areaB(`MOVE MENSAJE-WS TO MENSAJE OF ${det}-OO`, 2),
+          areaB(`WRITE R-PANTALLA FROM ${det}-OO FORMAT "${det}"`, 2),
+          areaB(`INDICATORS ARE ${det}-O-INDIC END-WRITE`, 8),
+        ];
+      }),
+      areaB('END-EVALUATE'),
+      areaB('MOVE SPACES TO MENSAJE-WS.'),
+      comentario(),
+      ...parrafo('LEE-PAGINA'),
+      comentario(` AvPag (IN${INDICADOR_AVPAG}) y RePag (IN${INDICADOR_REPAG}): llegan por su indicador.`),
+      areaB('MOVE SPACE TO PAG-TECLA-WS'),
+      areaB('EVALUATE PAGINA-WS'),
+      ...d.paginas.flatMap((pg) => {
+        const det = detPag(pg.numero);
+        return [
+          areaB(`WHEN ${pg.numero}`, 1),
+          areaB(`READ  PANTALLA   INTO ${det}-II FORMAT "${det}"`, 2),
+          areaB(`INDICATORS ARE ${det}-I-INDIC END-READ`, 8),
+          ...(pg.numero < d.paginas.length
+            ? [areaB(`IF IN${INDICADOR_AVPAG} OF ${det}-I-INDIC = I-ON`, 2), areaB('MOVE "A" TO PAG-TECLA-WS', 3), areaB('END-IF', 2)]
+            : []),
+          ...(pg.numero > 1
+            ? [areaB(`IF IN${INDICADOR_REPAG} OF ${det}-I-INDIC = I-ON`, 2), areaB('MOVE "R" TO PAG-TECLA-WS', 3), areaB('END-IF', 2)]
+            : []),
+        ];
+      }),
+      areaB('END-EVALUATE.'),
+      comentario(),
+      // Al cambiar de página se guarda lo escrito en la actual; si tiene un error (una fecha mal escrita) no se cambia.
+      ...parrafo('PAGINA-SIGUIENTE'),
+      areaB('MOVE "N" TO ERROR-WS'),
+      areaB('IF MODO-WS = "A" OR MODO-WS = "M"'),
+      areaB('PERFORM PANTALLA-A-REGISTRO', 1),
+      areaB('END-IF'),
+      areaB('IF ERROR-WS = "N"'),
+      areaB(`IF PAGINA-WS < ${d.paginas.length}`, 1),
+      areaB('ADD 1 TO PAGINA-WS', 2),
+      areaB('END-IF', 1),
+      areaB('IF MODO-WS = "A" OR MODO-WS = "M"', 1),
+      areaB('PERFORM REGISTRO-A-PANTALLA', 2),
+      areaB('END-IF', 1),
+      areaB('END-IF.'),
+      comentario(),
+      ...parrafo('PAGINA-ANTERIOR'),
+      areaB('MOVE "N" TO ERROR-WS'),
+      areaB('IF MODO-WS = "A" OR MODO-WS = "M"'),
+      areaB('PERFORM PANTALLA-A-REGISTRO', 1),
+      areaB('END-IF'),
+      areaB('IF ERROR-WS = "N"'),
+      areaB('IF PAGINA-WS > 1', 1),
+      areaB('SUBTRACT 1 FROM PAGINA-WS', 2),
+      areaB('END-IF', 1),
+      areaB('IF MODO-WS = "A" OR MODO-WS = "M"', 1),
+      areaB('PERFORM REGISTRO-A-PANTALLA', 2),
+      areaB('END-IF', 1),
+      areaB('END-IF.'),
+      comentario(),
+    );
+  } else {
+    t.push(
+      ...parrafo('MOSTRAR-DETALLE'),
+      areaB('PERFORM CONFIGURA-DETALLE'),
+      areaB('MOVE "N" TO SALIR-DT'),
+      areaB('PERFORM UNTIL SALIR-DT = "S"'),
+      areaB(`MOVE MENSAJE-WS TO MENSAJE OF ${DET}-OO`, 1),
+      areaB('MOVE SPACES     TO MENSAJE-WS', 1),
+      areaB(`WRITE R-PANTALLA FROM ${DET}-OO FORMAT "${DET}"`, 1),
+      areaB(`INDICATORS ARE ${DET}-O-INDIC END-WRITE`, 8),
+      areaB(`READ  PANTALLA   INTO ${DET}-II FORMAT "${DET}"`, 1),
+      areaB(`INDICATORS ARE ${DET}-I-INDIC END-READ`, 8),
+      areaB('EVALUATE TRUE', 1),
+      ...ramasDet,
+      areaB('END-EVALUATE', 1),
+      areaB('END-PERFORM'),
+      areaB('MOVE ZEROES TO MDTO.'),
+      comentario(),
+    );
+  }
   t.push(
-    ...parrafo('MOSTRAR-DETALLE'),
-    areaB('PERFORM CONFIGURA-DETALLE'),
-    areaB('MOVE "N" TO SALIR-DT'),
-    areaB('PERFORM UNTIL SALIR-DT = "S"'),
-    areaB(`MOVE MENSAJE-WS TO MENSAJE OF ${DET}-OO`, 1),
-    areaB('MOVE SPACES     TO MENSAJE-WS', 1),
-    areaB(`WRITE R-PANTALLA FROM ${DET}-OO FORMAT "${DET}"`, 1),
-    areaB(`INDICATORS ARE ${DET}-O-INDIC END-WRITE`, 8),
-    areaB(`READ  PANTALLA   INTO ${DET}-II FORMAT "${DET}"`, 1),
-    areaB(`INDICATORS ARE ${DET}-I-INDIC END-READ`, 8),
-    areaB('EVALUATE TRUE', 1),
-    ...ramasDet,
-    areaB('END-EVALUATE', 1),
-    areaB('END-PERFORM'),
-    areaB('MOVE ZEROES TO MDTO.'),
-    comentario(),
     ...parrafo('RENOVAR-DETALLE'),
     areaB('IF MODO-WS = "A"'),
     ...vaciar('REGISTRO-WS', 1),
@@ -1362,11 +1531,19 @@ export function generarCobolCrud(plan: PlanCrud): string {
     areaB('PERFORM GRABAR-ALTA', 2),
     ...(plan.modificable ? [areaB('ELSE', 1), areaB('PERFORM GRABAR-MODIFICACION', 2)] : []),
     areaB('END-IF', 1),
-    areaB('END-IF.'),
+    ...(multi
+      ? [
+          // Con un error en otra página se vuelve a ella, con el campo marcado.
+          areaB('ELSE'),
+          areaB('IF PAG-ERR-WS > 0', 1),
+          areaB('MOVE PAG-ERR-WS TO PAGINA-WS', 2),
+          areaB('END-IF', 1),
+          areaB('PERFORM REGISTRO-A-PANTALLA', 1),
+          areaB('END-IF.'),
+        ]
+      : [areaB('END-IF.')]),
     comentario(),
-  );
-
-  // --- Grabar, modificar y eliminar ---
+  );  // --- Grabar, modificar y eliminar ---
   const errorSql = (nivel: number): string[] => [areaB('PERFORM ARMA-ERROR-SQL', nivel)];
   const columnasInsert = [...columnasDetalle.map((_, i) => plan.detalle[i].nombre), ...plan.alAgregar.map((v) => v.columna)];
   const valoresInsert = [
@@ -1377,8 +1554,8 @@ export function generarCobolCrud(plan: PlanCrud): string {
     ...noLlave.map((c) => `${c.nombre} = ${valorSql(c, `:${sufijo(c, 'WS')}`)}`),
     ...plan.alModificar.map((v) => `${v.columna} = ${v.expresion}`),
   ];
-  const condicionLlave = (): string[] =>
-    plan.llaves.map((k, i) => areaB(`${i === 0 ? ' WHERE' : '   AND'} ${k.nombre} = ${valorSql(k, `:${sufijo(k, 'LW')}`)}`, 1));
+  // El registro se identifica por su numero relativo (RRN): la llave de la tabla puede repetirse.
+  const condicionLlave = (): string[] => [areaB(' WHERE RRN(TBL) = :RRN-LW', 1)];
 
   t.push(
     // Las llaves vacías (o en 0) las detiene VALIDAR-DETALLE antes de llegar aquí.
@@ -1404,7 +1581,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
     t.push(
       ...parrafo('GRABAR-MODIFICACION'),
       areaB('EXEC SQL'),
-      areaB(`UPDATE ${plan.tablaSql}`, 1),
+      areaB(`UPDATE ${plan.tablaSql} TBL`, 1),
       ...listaConPrefijo(asignaciones, '   SET ', 58).map((l) => areaB(l, 1)),
       ...condicionLlave(),
       areaB('END-EXEC'),
@@ -1425,7 +1602,7 @@ export function generarCobolCrud(plan: PlanCrud): string {
   t.push(
     ...parrafo('ELIMINAR-REGISTRO'),
     areaB('EXEC SQL'),
-    areaB(`DELETE FROM ${plan.tablaSql}`, 1),
+    areaB(`DELETE FROM ${plan.tablaSql} TBL`, 1),
     ...condicionLlave(),
     areaB('END-EXEC'),
     areaB('IF SQLCODE = 0'),
@@ -1450,36 +1627,58 @@ export function generarCobolCrud(plan: PlanCrud): string {
   );
 
   // --- Registro <-> pantalla ---
-  const aPantalla = (c: CampoCrud, ultimo: boolean): string[] => {
-    const fin = ultimo ? '.' : '';
+  // Cada campo va a su página (un formato por página). Con varias, la fecha escrita también va a la entrada de su
+  // página: la validación la lee ahí aunque la página no se haya visto.
+  const enPantalla = (c: CampoCrud, det: string, sincronizar: boolean): string[] => {
     if (c.fechaHora) {
       const txt = c.fechaHora.tipo === 'fecha' ? 'TXT-FECHA' : 'TXT-HORA';
       return [
         areaB(`PERFORM FMT-${c.nombrePantalla}`),
-        areaB(`MOVE ${txt}(1:${c.pantalla.longitud}) TO ${c.nombrePantalla} OF ${DET}-OO${fin}`),
+        areaB(`MOVE ${txt}(1:${c.pantalla.longitud}) TO ${c.nombrePantalla} OF ${det}-OO`),
+        ...(multi && sincronizar ? [areaB(`MOVE ${c.nombrePantalla} OF ${det}-OO TO ${c.nombrePantalla} OF ${det}-II`)] : []),
       ];
     }
-    return [areaB(`MOVE ${sufijo(c, 'WS')} TO ${c.nombrePantalla} OF ${DET}-OO${fin}`)];
+    return [areaB(`MOVE ${sufijo(c, 'WS')} TO ${c.nombrePantalla} OF ${det}-OO`)];
   };
-  const dePantalla = (c: CampoCrud, ultimo: boolean): string[] => {
-    const fin = ultimo ? '.' : '';
-    if (c.fechaHora) return [areaB(`PERFORM PRS-${c.nombrePantalla}${fin}`)];
-    return [areaB(`MOVE ${c.nombrePantalla} OF ${DET}-II TO ${sufijo(c, 'WS')}${fin}`)];
-  };
-  t.push(
-    ...parrafo('REGISTRO-A-PANTALLA'),
-    ...plan.detalle.flatMap((c, i, todos) => aPantalla(c, i === todos.length - 1)),
-    comentario(),
-    ...parrafo('PANTALLA-A-REGISTRO'),
-    areaB('MOVE "N" TO ERROR-WS'),
-    ...apagarTodosLosErrores(plan, DET),
-    ...plan.detalle.flatMap((c, i, todos) => dePantalla(c, i === todos.length - 1)),
-    comentario(),
-  );
-  for (const c of camposFechaHora) {
-    t.push(...parrafosFechaHora(c, DET, plan.validaciones.find((v) => v.campo === c)?.indicador ?? null));
+  const dePantallaCampo = (c: CampoCrud, det: string): string[] =>
+    c.fechaHora ? [areaB(`PERFORM PRS-${c.nombrePantalla}`)] : [areaB(`MOVE ${c.nombrePantalla} OF ${det}-II TO ${sufijo(c, 'WS')}`)];
+  const conPunto = (lineas: string[]): string[] => lineas.map((l, i) => (i === lineas.length - 1 ? `${l}.` : l));
+  const aPantallaTodo = d.paginas.flatMap((pg) => {
+    const det = detPag(pg.numero);
+    return [
+      ...pg.llavesRepetidas.flatMap((r) => enPantalla(r.campo, det, false)),
+      ...pg.campos.flatMap((c) => enPantalla(c, det, true)),
+    ];
+  });
+  t.push(...parrafo('REGISTRO-A-PANTALLA'), ...conPunto(aPantallaTodo), comentario(), ...parrafo('PANTALLA-A-REGISTRO'));
+  if (multi) {
+    t.push(
+      areaB('MOVE "N" TO ERROR-WS'),
+      areaB('MOVE 0 TO PAG-ERR-WS'),
+      ...d.paginas.flatMap((pg) => apagarTodosLosErrores(plan, detPag(pg.numero), pg.numero)),
+      areaB('EVALUATE PAGINA-WS'),
+      ...d.paginas.flatMap((pg) => [areaB(`WHEN ${pg.numero}`, 1), areaB(`PERFORM PANTALLA-A-REGISTRO-${pg.numero}`, 2)]),
+      areaB('END-EVALUATE.'),
+      comentario(),
+    );
+    for (const pg of d.paginas) {
+      t.push(
+        ...parrafo(`PANTALLA-A-REGISTRO-${pg.numero}`),
+        ...conPunto(pg.campos.flatMap((c) => dePantallaCampo(c, detPag(pg.numero)))),
+        comentario(),
+      );
+    }
+  } else {
+    t.push(
+      areaB('MOVE "N" TO ERROR-WS'),
+      ...apagarTodosLosErrores(plan, DET),
+      ...conPunto(plan.detalle.flatMap((c) => dePantallaCampo(c, DET))),
+      comentario(),
+    );
+  }  for (const c of camposFechaHora) {
+    t.push(...parrafosFechaHora(c, detDe(c), plan.validaciones.find((v) => v.campo === c)?.indicador ?? null, multi));
   }
-  t.push(...parrafosValidacion(plan, DET));
+  t.push(...parrafosValidacion(plan, detDe));
   if (hayFechas) {
     t.push(
       ...parrafo('VALIDA-FECHA'),
@@ -1531,6 +1730,90 @@ export function generarCobolCrud(plan: PlanCrud): string {
     );
   }
 
+  // --- Textos largos: se leen enteros y se ven en un subfile de solo lectura, en líneas de largo fijo ---
+  for (const tl of plan.textosLargos) {
+    const c = tl.campo;
+    const V = tl.ctl;
+    const ind = (n: number) => `IN${n} OF ${V}-O-INDIC`;
+    const w = d.visor.ancho;
+    t.push(
+      ...parrafo(`VER-${c.nombrePantalla}`),
+      comentario(` ${tl.opcion}=${tl.texto}: lee ${c.nombre} del registro elegido y lo muestra.`),
+      areaB('MOVE SPACES TO TL-TEXTO'),
+      areaB('EXEC SQL'),
+      areaB(`SELECT ${c.nombre}`, 1),
+      areaB('  INTO :TL-TEXTO', 1),
+      areaB(`  FROM ${plan.tablaSql} TBL`, 1),
+      areaB(' WHERE RRN(TBL) = :RRN-LW', 1),
+      areaB('END-EXEC'),
+      areaB('IF SQLCODE = 0'),
+      areaB(`PERFORM MOSTRAR-${V}`, 1),
+      areaB('ELSE'),
+      areaB('IF SQLCODE = 100', 1),
+      ...mover('El registro ya no existe.', 'MENSAJE-WS', 2),
+      areaB('ELSE', 1),
+      areaB('PERFORM ARMA-ERROR-SQL', 2),
+      areaB('END-IF', 1),
+      areaB('END-IF.'),
+      comentario(),
+      ...parrafo(`MOSTRAR-${V}`),
+      comentario(' El largo es hasta el ultimo caracter con datos.'),
+      areaB(`MOVE ${c.longitud} TO TL-LARGO`),
+      // Sin mirar la posición 0: la condición no se corta a mitad en COBOL.
+      areaB('MOVE "N" TO FIN-VER'),
+      areaB('PERFORM UNTIL FIN-VER = "S"'),
+      areaB('IF TL-LARGO = 0', 1),
+      areaB('MOVE "S" TO FIN-VER', 2),
+      areaB('ELSE', 1),
+      areaB('IF TL-TEXTO(TL-LARGO:1) = SPACE OR LOW-VALUE', 2),
+      areaB('SUBTRACT 1 FROM TL-LARGO', 3),
+      areaB('ELSE', 2),
+      areaB('MOVE "S" TO FIN-VER', 3),
+      areaB('END-IF', 2),
+      areaB('END-IF', 1),
+      areaB('END-PERFORM'),
+      // Limpia el subfile.
+      areaB(`MOVE I-ON  TO ${ind(INDICADORES_VISOR.clr)}`),
+      areaB(`MOVE I-OFF TO ${ind(INDICADORES_VISOR.dsp)}`),
+      areaB(`MOVE I-OFF TO ${ind(INDICADORES_VISOR.ctl)}`),
+      areaB('MOVE ZEROES TO NREL'),
+      areaB(`WRITE R-PANTALLA FROM ${V}-OO FORMAT "${V}"`),
+      areaB(`INDICATORS ARE ${V}-O-INDIC END-WRITE`, 7),
+      // Una línea por cada tramo fijo, desde la posición 1.
+      areaB('MOVE 1 TO TL-I'),
+      areaB('PERFORM UNTIL TL-I > TL-LARGO'),
+      areaB(`MOVE TL-TEXTO(TL-I:${w}) TO VLINEA OF ${tl.sfl}-OO`, 1),
+      areaB('ADD 1 TO NREL', 1),
+      areaB(`WRITE SUBFILE R-PANTALLA FROM ${tl.sfl}-OO FORMAT "${tl.sfl}"`, 1),
+      areaB('INVALID KEY CONTINUE', 2),
+      areaB('END-WRITE', 2),
+      areaB(`ADD ${w} TO TL-I`, 1),
+      areaB('END-PERFORM'),
+      areaB(`MOVE TL-LARGO TO VLARGO OF ${V}-OO`),
+      areaB(`MOVE I-OFF TO ${ind(INDICADORES_VISOR.clr)}`),
+      areaB(`MOVE I-ON  TO ${ind(INDICADORES_VISOR.ctl)}`),
+      areaB('IF NREL > 0'),
+      areaB(`MOVE I-ON  TO ${ind(INDICADORES_VISOR.dsp)}`, 1),
+      areaB(`MOVE SPACES TO MENSAJE OF ${V}-OO`, 1),
+      areaB('ELSE'),
+      ...mover(`El campo ${c.nombre} no tiene datos.`, `MENSAJE OF ${V}-OO`, 1),
+      areaB('END-IF'),
+      areaB('MOVE "N" TO FIN-VER'),
+      areaB('PERFORM UNTIL FIN-VER = "S"'),
+      areaB(`WRITE R-PANTALLA FROM ${V}-OO FORMAT "${V}"`, 1),
+      areaB(`INDICATORS ARE ${V}-O-INDIC END-WRITE`, 8),
+      // Sin INTO: el control no tiene campos de entrada; solo importa la tecla.
+      areaB(`READ  PANTALLA   FORMAT "${V}"`, 1),
+      areaB(`INDICATORS ARE ${V}-I-INDIC END-READ`, 8),
+      // Solo para leer: cualquier tecla vuelve a la lista (F3 además sale del programa).
+      ...(tecla('salir') ? [areaB(`IF ${f('salir')}`, 1), areaB('MOVE "S" TO SALIR-WS', 2), areaB('END-IF', 1)] : []),
+      areaB('MOVE "S" TO FIN-VER', 1),
+      areaB('END-PERFORM'),
+      areaB('MOVE ZEROES TO MDTO.'),
+      comentario(),
+    );
+  }
+
   // --- Ayuda ---
   t.push(
     ...parrafo('MUESTRA-AYUDA'),
@@ -1545,22 +1828,37 @@ export function generarCobolCrud(plan: PlanCrud): string {
 
   // --- Ayuda de campo: qué campo tiene el cursor y el párrafo de cada ayuda ---
   if (plan.ayudas.length > 0) {
+    const ayudasEnPagina = (pagina: number, nivel: number, det = detPag(pagina)): string[] => [
+      areaB(`EVALUATE FLDNAM OF ${det}-II`, nivel),
+      ...plan.ayudas
+        .filter((a) => a.campo.pagina === pagina)
+        .flatMap((a) => {
+          const llamada = areaB(`PERFORM ${a.parrafo}`, nivel + (a.campo.llave ? 3 : 2));
+          return [
+            areaB(`WHEN "${a.campo.nombrePantalla}"`, nivel + 1),
+            // Una llave solo se puede escribir al agregar.
+            ...(a.campo.llave ? [areaB('IF MODO-WS = "A"', nivel + 2), llamada, areaB('END-IF', nivel + 2)] : [llamada]),
+          ];
+        }),
+      areaB('WHEN OTHER', nivel + 1),
+      ...mover('Este campo no tiene ayuda.', 'MENSAJE-WS', nivel + 2),
+      areaB('END-EVALUATE', nivel),
+    ];
     t.push(
       ...parrafo('AYUDA-CAMPO'),
       comentario(' Ayuda de campo: llama al parrafo del campo donde esta el cursor.'),
       areaB('PERFORM PANTALLA-A-REGISTRO'),
-      areaB(`EVALUATE FLDNAM OF ${DET}-II`),
-      ...plan.ayudas.flatMap((a) => {
-        const llamada = areaB(`PERFORM ${a.parrafo}`, a.campo.llave ? 3 : 2);
-        return [
-          areaB(`WHEN "${a.campo.nombrePantalla}"`, 1),
-          // Una llave solo se puede escribir al agregar.
-          ...(a.campo.llave ? [areaB('IF MODO-WS = "A"', 2), llamada, areaB('END-IF', 2)] : [llamada]),
-        ];
-      }),
-      areaB('WHEN OTHER', 1),
-      ...mover('Este campo no tiene ayuda.', 'MENSAJE-WS', 2),
-      areaB('END-EVALUATE'),
+      // El campo con el cursor se busca en el formato de la página actual.
+      ...(multi
+        ? [
+            areaB('EVALUATE PAGINA-WS'),
+            ...d.paginas.flatMap((pg) => [
+              areaB(`WHEN ${pg.numero}`, 1),
+              ...ayudasEnPagina(pg.numero, 2),
+            ]),
+            areaB('END-EVALUATE'),
+          ]
+        : ayudasEnPagina(1, 0, DET)),
       areaB('PERFORM REGISTRO-A-PANTALLA.'),
       comentario(),
     );

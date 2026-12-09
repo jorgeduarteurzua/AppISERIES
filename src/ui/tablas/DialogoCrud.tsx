@@ -168,6 +168,8 @@ function campoPorDefecto(info: InfoCampoCrud, lista: boolean, detalle: boolean):
     agregar: SIN_VALOR,
     modificar: SIN_VALOR,
     ajuste: '',
+    pagina: '',
+    ordenLista: '',
     ayudaParrafo: '',
     ayudaPrograma: '',
     requerido: 'no',
@@ -204,10 +206,18 @@ function opcionesDe(base: BaseCrud, filas: FilaCampo[]): OpcionesCrud {
   return {
     ...base,
     camposDetalle: enDetalle.map((f) => f.info.nombre),
-    camposLista: enDetalle.filter((f) => f.lista).map((f) => f.info.nombre),
+    camposLista: ordenDeLista(enDetalle.filter((f) => f.lista)).map((f) => f.info.nombre),
     camposFechaHora: Object.fromEntries(filas.flatMap((f) => (f.fh ? [[f.info.nombre, f.fh]] : []))),
     ajustesCntfld: Object.fromEntries(
       enDetalle.filter((f) => f.ajuste.trim() !== '').map((f) => [f.info.nombre, Number(f.ajuste)]),
+    ),
+    camposTextoLargo: filas.filter((f) => f.largo && f.info.soportado && !f.detalle).map((f) => f.info.nombre),
+    // Lo que se marcó en «Posicionar» (el plan los toma en el orden de la llave); sin marcar nada en ninguna, lo que quepa.
+    ...(filas.some((f) => f.info.llave && f.posicion !== undefined)
+      ? { camposPosicion: filas.filter((f) => f.info.llave && f.posicion).map((f) => f.info.nombre) }
+      : {}),
+    paginasCampos: Object.fromEntries(
+      enDetalle.filter((f) => !f.info.llave && f.pagina.trim() !== '').map((f) => [f.info.nombre, Number(f.pagina)]),
     ),
     ayudasCampo: Object.fromEntries(
       enDetalle
@@ -224,6 +234,21 @@ function opcionesDe(base: BaseCrud, filas: FilaCampo[]): OpcionesCrud {
     valoresAlModificar: valores('modificar'),
   };
 }
+
+/**
+ * Los campos de la lista en el orden de sus columnas: primero los numerados en «Orden» (de menor a mayor; si dos
+ * tienen el mismo número, en el orden de la tabla) y después los demás, en el orden de la tabla.
+ */
+function ordenDeLista(filas: FilaCampo[]): FilaCampo[] {
+  const numero = (f: FilaCampo): number => {
+    const n = Number((f.ordenLista ?? '').trim());
+    return (f.ordenLista ?? '').trim() !== '' && Number.isInteger(n) && n > 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  return filas.map((f, i) => ({ f, i })).sort((a, b) => numero(a.f) - numero(b.f) || a.i - b.i).map((x) => x.f);
+}
+
+/** Un texto se puede ver aparte, como texto largo, desde este largo. */
+const MIN_TEXTO_LARGO = 100;
 
 function aValorAuto(a: AutoUi): ValorAuto {
   return a.tipo === 'fijo' ? { tipo: 'fijo', valor: a.valor } : ({ tipo: a.tipo } as ValorAuto);
@@ -300,6 +325,10 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
     let error: string | null = null;
     let detalle = new Set(infos.filter((i) => i.soportado).map((i) => i.nombre));
     let lista = new Set(detalle);
+    // Lo que no cabe ni solo en una página se propone para verlo aparte, como texto largo.
+    let largos = new Set<string>();
+    // Campos de la llave con que se posiciona la lista: los que el CRUD elige solo.
+    let posiciones = new Set<string>();
     try {
       const r = generarCrud(tabla, {
         nombreTabla: nombre,
@@ -314,12 +343,14 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
       });
       detalle = new Set(r.plan.detalle.map((c) => c.nombre));
       lista = new Set(r.plan.lista.map((c) => c.nombre));
+      largos = new Set(r.plan.fueraPorTamano.filter((n) => infos.find((i) => i.nombre === n)?.esTexto));
+      posiciones = new Set(r.plan.posicion.map((p) => p.campo.nombre));
     } catch (e) {
       error = mensajeDe(e);
     }
     // Lo guardado manda; los campos nuevos de la tabla entran con lo que el CRUD elige solo.
     const filas: FilaCampo[] = infos.map((info) => {
-      const porDefecto = campoPorDefecto(info, lista.has(info.nombre), detalle.has(info.nombre));
+      const porDefecto = { ...campoPorDefecto(info, lista.has(info.nombre), detalle.has(info.nombre)), largo: largos.has(info.nombre), posicion: info.llave ? posiciones.has(info.nombre) : undefined };
       const anterior = previo?.campos?.[info.nombre];
       if (!anterior) return { info, ...porDefecto };
       const fila: FilaCampo = { info, ...porDefecto, ...anterior };
@@ -334,10 +365,19 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
 
   const [filas, setFilas] = useState<FilaCampo[]>(inicial.filas);
   // Si ya se había generado, se vuelve a mostrar (se genera de nuevo con lo mismo, sin tocar el CRUD guardado).
+  // Solo si sale igual a lo guardado: si la tabla o el generador cambiaron, lo que se mostraría no es lo que se va a
+  // enviar ni lo que se abre en el editor (la pantalla nueva con el programa viejo no compila).
   const [restaurado] = useState<{ r: ResultadoCrud | null; error: string | null }>(() => {
     if (!guardado?.conjunto) return { r: null, error: null };
     try {
-      return { r: generarCrud(tabla, opcionesDe(base(), inicial.filas)), error: null };
+      const r = generarCrud(tabla, opcionesDe(base(), inicial.filas));
+      if (r.cobol !== guardado.conjunto.cobol || r.dds !== guardado.conjunto.ddsPantalla) {
+        return {
+          r: null,
+          error: `El archivo ${nombre} o el generador cambiaron desde que se generó este CRUD: genérelo de nuevo antes de enviarlo o de abrir la pantalla en el editor.`,
+        };
+      }
+      return { r, error: null };
     } catch (e) {
       return { r: null, error: mensajeDe(e) };
     }
@@ -404,6 +444,12 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
   };
 
   const cambiarTipoFechaHora = (f: FilaCampo, valor: string) => {
+    if (valor === 'largo') {
+      // Se ve aparte, en un subfile de solo lectura: no va en el detalle ni en la lista.
+      cambiarFila(f.info.nombre, { largo: true, fh: null, detalle: false, lista: false });
+      return;
+    }
+    if (f.largo) cambiarFila(f.info.nombre, { largo: false });
     if (valor === 'fecha') {
       cambiarFila(f.info.nombre, {
         fh: { tipo: 'fecha', formato: FORMATOS_FECHA[0], almacenamiento: f.info.almacenamientosFecha[0] },
@@ -668,6 +714,8 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
   };
 
   const enDetalle = filas.filter((f) => f.detalle && f.info.soportado);
+  /** En qué columna de la lista queda cada campo marcado (se ve como sugerencia en «Orden»). */
+  const posicionEnLista = new Map(ordenDeLista(filas.filter((f) => f.lista && f.detalle)).map((f, i) => [f.info.nombre, i + 1]));
 
   return (
     <form className="formulario-flotante as400-dialogo as400-envio crud-dialogo" role="dialog" aria-label="Generar CRUD" onSubmit={generar}>
@@ -773,12 +821,15 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
                   <th>Campo</th>
                   <th title="Largo y tipo en el archivo">Definición</th>
                   <th>Llave</th>
+                  <th title="Campos de la llave con que se posiciona la lista, desde el primero de la llave y en su orden">Posicionar</th>
                   <th title="Se muestra en la lista">Lista</th>
+                  <th title="Orden de la columna en la lista: 1 es la primera de la izquierda. Vacío = después de las numeradas, en el orden de la tabla">Orden</th>
                   <th title="Se edita en el detalle">Detalle</th>
                   <th title="Fecha u hora: se ve con el formato y se guarda según el tipo del campo">Tipo</th>
                   <th>Formato</th>
                   <th>Guardado como</th>
                   <th title="Texto largo: largo de cada fila cuando no cabe en una (CNTFLD). Vacío = automático">Ajuste</th>
+                  <th title="Página del detalle donde va el campo (1 a 9). Vacío = se reparte solo. La llave está en todas las páginas">Página</th>
                 </tr>
               </thead>
               <tbody>
@@ -792,6 +843,16 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
                       <td className="crud-definicion">{definicionCampo(f.info)}</td>
                       <td>{f.info.llave ? 'Sí' : ''}</td>
                       <td>
+                        {f.info.llave && (
+                          <input
+                            type="checkbox"
+                            aria-label={`Posicionar por ${n}`}
+                            checked={!!f.posicion}
+                            onChange={(e) => cambiarFila(n, { posicion: e.target.checked })}
+                          />
+                        )}
+                      </td>
+                      <td>
                         <input
                           type="checkbox"
                           aria-label={`${n} en la lista`}
@@ -802,10 +863,23 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
                       </td>
                       <td>
                         <input
+                          type="number"
+                          min={1}
+                          max={999}
+                          className="form-entrada crud-numero"
+                          aria-label={`Orden de ${n} en la lista`}
+                          placeholder={f.lista && f.detalle ? String(posicionEnLista.get(n) ?? '') : ''}
+                          value={f.ordenLista ?? ''}
+                          disabled={!f.lista || !f.detalle}
+                          onChange={(e) => cambiarFila(n, { ordenLista: e.target.value })}
+                        />
+                      </td>
+                      <td>
+                        <input
                           type="checkbox"
                           aria-label={`${n} en el detalle`}
                           checked={f.detalle}
-                          disabled={!f.info.soportado}
+                          disabled={!f.info.soportado || !!f.largo}
                           onChange={(e) => cambiarFila(n, { detalle: e.target.checked, lista: e.target.checked ? f.lista : false })}
                         />
                       </td>
@@ -813,13 +887,16 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
                         <select
                           className="form-entrada"
                           aria-label={`Tipo de ${n}`}
-                          value={tipo}
+                          value={f.largo ? 'largo' : tipo}
                           disabled={!f.info.soportado}
                           onChange={(e) => cambiarTipoFechaHora(f, e.target.value)}
                         >
                           {!f.info.esFechaHoraNativa && <option value="">Texto o número</option>}
                           {f.info.almacenamientosFecha.length > 0 && <option value="fecha">Fecha</option>}
                           {f.info.almacenamientosHora.length > 0 && <option value="hora">Hora</option>}
+                          {(f.largo || (f.info.esTexto && !f.info.llave && f.info.longitud >= MIN_TEXTO_LARGO)) && (
+                            <option value="largo">Texto largo (subfile)</option>
+                          )}
                         </select>
                       </td>
                       <td>
@@ -866,6 +943,19 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
                           onChange={(e) => cambiarFila(n, { ajuste: e.target.value })}
                         />
                       </td>
+                      <td>
+                        <input
+                          type="number"
+                          min={1}
+                          max={9}
+                          className="form-entrada crud-numero"
+                          aria-label={`Página de ${n}`}
+                          placeholder="auto"
+                          value={f.pagina}
+                          disabled={!f.detalle || f.info.llave}
+                          onChange={(e) => cambiarFila(n, { pagina: e.target.value })}
+                        />
+                      </td>
                     </tr>
                   );
                 })}
@@ -873,7 +963,9 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
             </table>
           </div>
           <p className="tenue">
-            Detalle: el campo se edita en la pantalla de alta y modificación. Lista: además se ve como columna del subfile.
+            Detalle: el campo se edita en la pantalla de alta y modificación; si no caben todos en una pantalla, el detalle tiene varias páginas (AvPág y
+            RePág) y la llave se repite en cada una. Lista: además se ve como columna del subfile (se desplaza con F19 y F20): marque solo los principales.
+            Tipo «Texto largo (subfile)»: un texto que no cabe en el detalle se ve aparte, solo para leer, con la opción 7 (8 y 9) de la lista.
           </p>
         </div>
 
