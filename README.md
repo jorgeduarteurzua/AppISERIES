@@ -47,14 +47,21 @@ También implementado:
     guardar. Los 48 fuentes de `QDDSSRC` se regeneran idénticos.
   - Deshacer y rehacer (Ctrl+Z / Ctrl+Y).
 
-Pendiente (fases siguientes):
+Desde esas fases se agregaron, y están descritas más abajo: los generadores COBOL (CRUD, programas
+desde una pantalla y programas con archivos y relaciones), el editor de programas, la conexión al
+IBM i por FTP con compilación remota, y «Guardar» sobre el archivo original.
 
-- Generadores COBOL (CBL / SQLCBL / CBLLE / SQLCBLLE) y CLP.
-- Conexión al IBM i por FTP y compilación remota (conexión guardada; se pedirá solo la
-  biblioteca y el archivo de fuentes).
-- Guardar sobre el archivo original (hoy se usa «Guardar como» desde la pestaña Fuente DDS).
+Pendiente:
+
 - Lógicos con unión (`JFILE`/`JOIN`): se leen y se vuelven a escribir como DDS, pero todavía
   no se traducen a SQL.
+- Compilar RPG desde la aplicación (hoy solo se edita).
+- Nada de lo generado se ha probado en todos sus casos en el IBM i: revise el primer envío de cada tipo.
+
+## Manuales
+
+- [Manual de usuario](docs/manual-usuario.md): todas las opciones, paso a paso.
+- [Manual de instalación](docs/manual-instalacion.md): instalador, ejecución desde el código fuente y preparación del IBM i.
 
 ## Cómo ejecutar la aplicación
 
@@ -312,7 +319,8 @@ La sección **Programas** edita fuentes COBOL (`.cbl`, `.cblle`, `.sqlcbl`, `.sq
 
 ## Requisitos
 
-- Node.js 20+ y npm.
+- Node.js 20+ y npm (probado con Node 22). La aplicación usa Electron 45.
+- Detalle completo en el [manual de instalación](docs/manual-instalacion.md).
 
 ## Instalación
 

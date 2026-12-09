@@ -1,0 +1,6 @@
+{
+  "name": "app-iseries",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Entrada de Electron solo para generar las capturas del manual"
+}
