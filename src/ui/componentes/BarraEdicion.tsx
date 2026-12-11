@@ -1,10 +1,11 @@
 import { puedeDeshacer, puedeRehacer } from '@core/edicion/historial';
-import { agregarCampo, completarSubfile, nombreLibre } from '@core/edicion/operaciones';
+import { TIPOS_CAMPO_SISTEMA, agregarCampo, completarSubfile, nombreLibre } from '@core/edicion/operaciones';
+import type { TipoCampoSistema } from '@core/edicion/operaciones';
 import { registroDe, useStore } from '../estado/store';
 import { useGuardado } from '../estado/guardado';
 
 /** Barra de herramientas del modo edición. */
-export function BarraEdicion({ hayRegistro }: { hayRegistro: boolean }) {
+export function BarraEdicion({ hayRegistro, alAbrirCamposArchivo }: { hayRegistro: boolean; alAbrirCamposArchivo?: () => void }) {
   const modoEdicion = useStore((s) => s.modoEdicion);
   const herramienta = useStore((s) => s.herramienta);
   const historial = useStore((s) => s.historial);
@@ -92,6 +93,31 @@ export function BarraEdicion({ hayRegistro }: { hayRegistro: boolean }) {
           <button type="button" disabled={!hayRegistro} title="Campo oculto (H): sin posición; queda en «Campos sin posición»" onClick={agregarOculto}>
             + Campo oculto
           </button>
+          <select
+            className="form-entrada barra-sistema"
+            aria-label="Campo del sistema"
+            title="Campo del sistema: el sistema pone su valor al mostrar el formato. Elíjalo y haga clic en la pantalla donde va"
+            disabled={!hayRegistro}
+            value={TIPOS_CAMPO_SISTEMA.includes(herramienta as TipoCampoSistema) ? (herramienta as string) : ''}
+            onChange={(e) => elegirHerramienta(e.target.value === '' ? null : (e.target.value as TipoCampoSistema))}
+          >
+            <option value="">+ Campo del sistema…</option>
+            {TIPOS_CAMPO_SISTEMA.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          {alAbrirCamposArchivo && (
+            <button
+              type="button"
+              disabled={!hayRegistro}
+              title="Agregar al formato campos de un archivo PF o LF (con REFFLD)"
+              onClick={alAbrirCamposArchivo}
+            >
+              + Campos de un archivo…
+            </button>
+          )}
           {esSubfile && (
             <button
               type="button"

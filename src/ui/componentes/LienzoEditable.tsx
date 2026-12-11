@@ -37,6 +37,10 @@ interface Arrastre {
 const NOMBRE_HERRAMIENTA: Record<Exclude<Herramienta, null>, string> = {
   texto: 'un texto',
   campo: 'un campo',
+  DATE: 'el campo del sistema DATE (la fecha)',
+  TIME: 'el campo del sistema TIME (la hora)',
+  USER: 'el campo del sistema USER (el usuario)',
+  SYSNAME: 'el campo del sistema SYSNAME (el nombre del sistema)',
 };
 
 function estiloCaja(c: Caja, filas: number, columnas: number): React.CSSProperties {

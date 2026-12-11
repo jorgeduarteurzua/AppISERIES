@@ -137,7 +137,9 @@ Los registros siguen esta nomenclatura, con un correlativo:
 | Mensaje y teclas del control | `FC01` | `FWC01` (`WINDOW(WC01)` y `OVERLAY`: usa la ventana de `WC01`) |
 | Ayuda | `W01` | `W02` |
 
-- El subfile tiene siempre **12 líneas por página**. El mensaje y las teclas están en `FC01`/`FWC01`,
+- El subfile tiene siempre **11 líneas por página**. En pantalla normal empieza en la fila 8, con el
+  encabezado («Opc» y los títulos) en la 7, y termina en la 18; las filas 5 y 6 del control quedan libres
+  (por ejemplo, para más campos de posicionamiento). El mensaje y las teclas están en `FC01`/`FWC01`,
   no en el control, así no se pisan con las filas del subfile (error CPD7812).
 - Si las columnas no caben, la lista es una sola línea que se **desplaza con F19/F20** por columnas
   completas, sin volver a leer la base de datos.
@@ -238,6 +240,8 @@ Lo que se marca en el diálogo, el último CRUD generado y la pantalla tal como 
 - Al abrir la tabla, «Enviar el CRUD…» y «Guardar el CRUD…» vuelven a estar disponibles.
 - Si la pantalla se editó en el editor, el CRUD la envía y la guarda con esos cambios, y «Abrir pantalla en el editor» la abre como quedó. «Generar de nuevo» pide confirmar antes de reemplazarla.
 
+**Pantalla editada y «Generar de nuevo».** Si la pantalla del CRUD se editó en el editor, al pulsar «Generar de nuevo» el diálogo pregunta qué regenerar: **solo el programa** (con las opciones marcadas ahora, conservando la pantalla editada y avisando lo que el programa nuevo use y la pantalla no tenga, la revisión de LBL1326) o **todo** (se pierden los cambios de la pantalla). Se detecta aunque se hayan cambiado las opciones antes de generar. Si además el programa se editó en Programas, pide confirmar.
+
 ### Detalle con campos largos (CNTFLD)
 
 En el detalle del CRUD, un campo de texto que no cabe en el ancho de la pantalla se parte con `CNTFLD`. El ajuste es el mayor divisor exacto de la longitud (mínimo 20 y como máximo el ancho disponible). Si no hay divisor exacto se usa el ancho disponible y la última fila queda más corta, con un aviso. La columna **Ajuste** del diálogo permite fijar otro valor por campo. El programa COBOL sigue tratando el campo completo.
@@ -291,6 +295,8 @@ Pantallas: **Enviar pantalla…**. Tablas: **Enviar archivo…** (DDS y SQL opci
 - **Subfiles como los del CRUD:** al crear un subfile con «+ Registro» (opción «Como el CRUD», marcada por defecto), el control lleva `OVERLAY`, `SFLCSRRRN(&REGREL)` con el oculto `REGREL 5S 0H` (registro relativo del cursor) y `POSCUR 4S 0H` con `SFLRCDNBR(CURSOR)` (la página donde quedó). El subfile lleva `OPCION 1A B` en la columna 2, el encabezado «Opc» y la línea «Opciones: 2=Modificar 4=Eliminar 5=Consultar», que se puede cambiar. En una pantalla que ya existe, **Completar subfile** (en la barra de edición) agrega lo que falte. No mueve nada: si no hay lugar, lo avisa.
 - **Llave oculta:** al incorporar campos de un archivo en un subfile, los campos de la llave se agregan como ocultos (`HK01`, `HK02`…, con `REFFLD`). Así el programa sabe a qué registro corresponde la fila elegida.
 - **Barra de desplazamiento:** con `SFLEND(*SCRBAR)`, el editor marca como error el campo del subfile que llegue al borde derecho. A pantalla completa debe terminar en la columna 77 o antes; en una ventana, 2 columnas antes del borde. Si no, el compilador da CPD8186 y, por arrastre, CPD5238. Solo se avisa (también al incorporar campos): no se acomoda nada.
+- **Campos de un archivo desde la barra de edición:** «+ Campos de un archivo…» abre el mismo diálogo que el botón de la barra de arriba, con el formato seleccionado. Si las Tablas se abren con el diálogo ya abierto, el archivo que muestra el selector es el que se usa.
+- **Campos del sistema:** el selector «+ Campo del sistema…» ofrece `DATE`, `TIME`, `USER` y `SYSNAME`; se elige uno y se hace clic en la pantalla donde va. En el DDS salen como la keyword sola, sin nombre, largo ni asterisco (por ejemplo ` 1 72DATE`), igual que en el CRUD. Un campo así sin su keyword es un error de validación.
 - **Campos ocultos:** «+ Campo oculto» agrega un campo sin posición. Debajo del lienzo, «Campos sin posición» lista los ocultos (H) y de programa (P) del formato; un clic los selecciona para editarlos o borrarlos.
 - **Programa con opciones:** si el subfile tiene `OPCION` y la llave oculta, `PROCESAR-<sfl>` evalúa la opción de cada fila elegida. La 2 y la 5 llevan la llave al formato de detalle, lo leen con `LEER-` y lo muestran. La 4 elimina (`DELETE` nativo o de SQL). Al terminar se vuelve a cargar el subfile y se queda en la página donde estaba el cursor (`REGREL` y `POSCUR`). Con SQL, la llave visible y oculta no repite columnas.
 

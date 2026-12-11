@@ -459,8 +459,11 @@ export interface PlanCrud {
 // Constantes del diseño
 // ---------------------------------------------------------------------------
 
-/** Filas del subfile por página: siempre 12. */
-export const PAGINA_SUBFILE = 12;
+/**
+ * Filas del subfile por página: siempre 11. En pantalla normal empieza en la fila 8 (el encabezado va en la 7), y
+ * termina en la 18, igual que antes con 12 desde la 7: el pie no se mueve y las filas 5 y 6 quedan libres.
+ */
+export const PAGINA_SUBFILE = 11;
 /** Columna de la opción y del primer campo de la lista. */
 export const COLUMNA_OPCION = 3;
 export const COLUMNA_LISTA = 6;
@@ -1416,7 +1419,7 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
   const nLineasLista = leyLista.length;
 
   let diseno: DisenoCrud;
-  // Lista en ventana: posicionar, opciones, encabezado, 12 filas, mensaje y teclas.
+  // Lista en ventana: posicionar, opciones, encabezado, 11 filas, mensaje y teclas.
   // La última línea de una ventana es la línea de mensajes del sistema (*MSGLIN): no puede tener campos.
   const altoVentanaLista = 3 + PAGINA_SUBFILE + 1 + nLineasLista + 1;
   // Detalle en ventana: título, línea en blanco, campos, mensaje, teclas.
@@ -1496,7 +1499,7 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
       ventanaLista: null,
       ventanaDetalle: null,
       ventanaAyuda,
-      filaSubfile: 7,
+      filaSubfile: 8,
       paginaSubfile: PAGINA_SUBFILE,
       maxFilas: 0,
       columnasLista,
@@ -1506,7 +1509,7 @@ export function planificarCrud(tabla: Tabla, opciones: OpcionesCrud): PlanCrud {
       pasos,
       filaPosicion: 3,
       filaOpciones: 4,
-      filaEncabezado: 6,
+      filaEncabezado: 7,
       filaMensajeLista: filas - nLineasLista - 1,
       leyendaLista: leyLista,
       filaDetalle: 4,

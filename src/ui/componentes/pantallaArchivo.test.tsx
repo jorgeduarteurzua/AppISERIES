@@ -212,3 +212,41 @@ describe('Pantallas: campos ocultos y completar subfile', () => {
     expect(within(screen.getByRole('region', { name: 'Campos sin posición' })).getByText('REGREL')).toBeTruthy();
   });
 });
+
+describe('Pantallas: campos de un archivo desde la barra de edición', () => {
+  it('en modo edición la barra ofrece «+ Campos de un archivo…» y agrega los campos', () => {
+    useStore.setState({ modoEdicion: true });
+    render(<SeccionPantallas />);
+    const barra = screen.getByRole('toolbar', { name: 'Herramientas de edición' });
+    fireEvent.click(within(barra).getByRole('button', { name: '+ Campos de un archivo…' }));
+    const dialogo = screen.getByRole('dialog', { name: 'Campos de un archivo' });
+    fireEvent.click(within(dialogo).getByLabelText('Agregar NOMBRE'));
+    fireEvent.click(within(dialogo).getByRole('button', { name: 'Agregar 1 campo' }));
+    expect(generarDspf(useStore.getState().pantalla!)).toContain('REFFLD(NOMBRE CLIENTES)');
+  });
+
+  it('si las Tablas se abren con el diálogo ya abierto, el archivo mostrado es el que se usa', () => {
+    useTablas.setState({ catalogo: {} });
+    render(<SeccionPantallas />);
+    fireEvent.click(screen.getByRole('button', { name: 'Campos de un archivo…' }));
+    expect(screen.getByRole('button', { name: 'Abrir carpeta de archivos…' })).toBeTruthy();
+    // Se abre la carpeta de PF y LF mientras el diálogo sigue abierto.
+    act(() => useTablas.setState({ catalogo: { CLIENTES: PF } }));
+    const dialogo = screen.getByRole('dialog', { name: 'Campos de un archivo' });
+    expect((within(dialogo).getByLabelText('Archivo') as HTMLSelectElement).value).toBe('CLIENTES');
+    fireEvent.click(within(dialogo).getByLabelText('Marcar todos'));
+    const agregar = within(dialogo).getByRole('button', { name: 'Agregar 2 campos' }) as HTMLButtonElement;
+    expect(agregar.disabled).toBe(false);
+    fireEvent.click(agregar);
+    expect(generarDspf(useStore.getState().pantalla!)).toContain('REFFLD(RUT CLIENTES)');
+  });
+
+  it('elegir un campo del sistema en la barra deja lista la herramienta para colocarlo', () => {
+    useStore.setState({ modoEdicion: true });
+    render(<SeccionPantallas />);
+    const barra = screen.getByRole('toolbar', { name: 'Herramientas de edición' });
+    fireEvent.change(within(barra).getByLabelText('Campo del sistema'), { target: { value: 'USER' } });
+    expect(useStore.getState().herramienta).toBe('USER');
+    expect(screen.getByText(/Haz clic en la pantalla para colocar el campo del sistema USER/)).toBeTruthy();
+  });
+});

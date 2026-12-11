@@ -68,8 +68,13 @@ describe('CRUD en pantalla normal (ASQRY03F)', () => {
     expect(r.pantalla.registros.map((x) => x.clase)).toEqual(['subfile', 'control-subfile', 'normal', 'normal', 'normal']);
   });
 
-  it('el subfile siempre tiene 12 líneas por página', () => {
-    expect(r.dds).toContain('SFLPAG(0012)');
+  it('el subfile siempre tiene 11 líneas por página, desde la fila 8, con el encabezado en la 7', () => {
+    expect(r.dds).toContain('SFLPAG(0011)');
+    const s01 = r.pantalla.registros.find((x) => x.nombre === 'S01')!;
+    const c01 = r.pantalla.registros.find((x) => x.nombre === 'C01')!;
+    expect(s01.elementos.find((e) => e.tipo === 'campo' && e.nombre === 'DETSFL')).toMatchObject({ fila: 8 });
+    expect(c01.elementos.find((e) => e.tipo === 'campo' && e.nombre === 'ENCAB')).toMatchObject({ fila: 7 });
+    expect(c01.elementos.find((e) => e.tipo === 'constante' && e.texto === 'Opc')).toMatchObject({ fila: 7 });
     expect(r.dds).toMatch(/SFLSIZ\(0500\)/);
   });
 
@@ -77,13 +82,13 @@ describe('CRUD en pantalla normal (ASQRY03F)', () => {
     const c01 = r.pantalla.registros.find((x) => x.nombre === 'C01')!;
     const fc01 = r.pantalla.registros.find((x) => x.nombre === 'FC01')!;
     expect(c01.elementos.some((e) => e.tipo === 'campo' && e.nombre === 'MENSAJE')).toBe(false);
-    expect(c01.elementos.filter((e) => e.tipo === 'constante').every((e) => e.tipo === 'constante' && e.fila < 7)).toBe(true);
+    expect(c01.elementos.filter((e) => e.tipo === 'constante').every((e) => e.tipo === 'constante' && e.fila < 8)).toBe(true);
     expect(fc01.elementos.some((e) => e.tipo === 'campo' && e.nombre === 'MENSAJE')).toBe(true);
     const textos = fc01.elementos.flatMap((e) => (e.tipo === 'constante' ? [e.texto] : [])).join(' ');
     for (const t of ['F3=Salir', 'F1=Ayuda', 'F5=Renovar', 'F6=Insertar', 'F8=Modificar', 'F12=Volver', 'F23=Eliminar']) {
       expect(textos).toContain(t);
     }
-    // El mensaje queda debajo de la última fila de la página del subfile (7 a 18).
+    // El mensaje queda debajo de la última fila de la página del subfile (8 a 18).
     const mensaje = fc01.elementos.find((e) => e.tipo === 'campo' && e.nombre === 'MENSAJE');
     expect((mensaje as { fila: number }).fila).toBeGreaterThan(18);
   });

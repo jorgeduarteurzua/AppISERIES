@@ -5,7 +5,7 @@ import { generarTabla } from '@core/tablas/generadorTabla';
 import { nombreArchivoTabla } from '@core/tablas/modelo';
 import type { TipoArchivo } from '@core/tablas/modelo';
 import type { FuenteEnvio } from './as400';
-import { guardarConjunto, guardarPantallaEditada, guardarProgramaEditado, leerCrudGuardado } from './crudGuardado';
+import { guardarConjunto, guardarConjuntoConservandoPantalla, guardarPantallaEditada, guardarProgramaEditado, leerCrudGuardado } from './crudGuardado';
 import { extensionFuente } from './guardadoLocal';
 import { miembroSugerido } from './fuentesEnvio';
 import { nombreCortoPantalla } from './nombres';
@@ -42,6 +42,11 @@ export interface ConjuntoCrud {
 interface EstadoConjunto {
   conjunto: ConjuntoCrud | null;
   definir: (c: Omit<ConjuntoCrud, 'vinculadaAlEditor' | 'ddsEditada' | 'cobolEditado'>) => void;
+  /**
+   * Vuelve a generar solo el programa (y sus ayudas) y conserva la pantalla editada, en el editor o guardada.
+   * `ddsPantalla` es la pantalla que se habría generado ahora: sirve de base para saber si la actual se editó.
+   */
+  regenerarPrograma: (c: Pick<ConjuntoCrud, 'nombrePrograma' | 'tipoCobol' | 'ddsPantalla' | 'cobol' | 'ayudas'>) => void;
   /** El programa editado en el editor de programas (se guarda en el equipo). */
   editarCobol: (texto: string) => void;
   vincularEditor: () => void;
@@ -56,6 +61,17 @@ export const useConjuntoCrud = create<EstadoConjunto>((set) => ({
   definir: (c) => {
     guardarConjunto(c.tabla, c);
     set({ conjunto: { ...c, vinculadaAlEditor: false, ddsEditada: null, cobolEditado: null } });
+  },
+  regenerarPrograma: (c) => {
+    // La pantalla del editor se guarda antes: lo que se conserva es lo último que se editó.
+    guardarEdicionAhora();
+    set((s) => {
+      if (!s.conjunto) return s;
+      const nuevo: ConjuntoCrud = { ...s.conjunto, ...c, cobolEditado: null };
+      const { vinculadaAlEditor: _v, ddsEditada: _d, cobolEditado: _c, ...paraGuardar } = nuevo;
+      guardarConjuntoConservandoPantalla(nuevo.tabla, paraGuardar);
+      return { conjunto: nuevo };
+    });
   },
   editarCobol: (texto) =>
     set((s) => {

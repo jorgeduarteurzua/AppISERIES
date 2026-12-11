@@ -154,10 +154,11 @@ describe('el CRUD se recuerda por tabla', () => {
     // El diálogo muestra la editada y pide confirmar antes de reemplazarla.
     abrir();
     expect(await screen.findByLabelText('Fuente DDS (pantalla editada en el editor)')).toBeTruthy();
-    const confirmar = vi.fn(() => false);
-    window.confirm = confirmar;
     generar();
-    expect(confirmar).toHaveBeenCalledWith(expect.stringMatching(/se editó en el editor/));
+    const consulta = screen.getByRole('alertdialog', { name: 'La pantalla se editó' });
+    expect(consulta.textContent).toMatch(/se editó en el editor/);
+    fireEvent.click(within(consulta).getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(leerCrudGuardado('ASQRY03F')?.ddsEditada).toContain('ALARM');
 
     // Abrir en el editor abre la editada.
@@ -179,8 +180,80 @@ describe('el CRUD se recuerda por tabla', () => {
     cleanup();
     abrir();
     generar();
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: 'La pantalla se editó' })).getByRole('button', { name: 'Regenerar todo (se pierden los cambios)' }));
     expect(await screen.findByLabelText('Fuente DDS generado')).toBeTruthy();
     expect(leerCrudGuardado('ASQRY03F')?.ddsEditada).toBeNull();
+  });
+
+  /** Genera, abre la pantalla en el editor y le agrega ALARM al primer formato (queda guardada como editada). */
+  async function conPantallaEditada() {
+    abrir();
+    generar();
+    await dds();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir pantalla en el editor' }));
+    act(() =>
+      useStore.setState((s) => ({
+        pantalla: { ...s.pantalla!, registros: s.pantalla!.registros.map((r, i) => (i === 0 ? { ...r, keywords: [...r.keywords, { nombre: 'ALARM', parametros: '', indicadores: [] }] } : r)) },
+      })),
+    );
+    act(() => guardarEdicionAhora());
+    cleanup();
+  }
+
+  it('con la pantalla editada, «Regenerar solo el programa» conserva la pantalla y deja el programa nuevo', async () => {
+    await conPantallaEditada();
+    abrir();
+    // Se cambia lo marcado antes de generar: la pantalla editada igual se detecta y no se pierde en silencio.
+    fireEvent.click(screen.getByLabelText('USRCRE en el detalle'));
+    generar();
+    const consulta = screen.getByRole('alertdialog', { name: 'La pantalla se editó' });
+    fireEvent.click(within(consulta).getByRole('button', { name: 'Regenerar solo el programa' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    const guardado = leerCrudGuardado('ASQRY03F')!;
+    expect(guardado.ddsEditada).toContain('ALARM');
+    expect(guardado.conjunto!.cobol).not.toContain('USRCRE OF R01-II');
+    const pantalla = fuentesDelConjunto(useConjuntoCrud.getState().conjunto!)[1];
+    expect(pantalla.etiqueta).toBe('Pantalla (editada)');
+    expect(pantalla.texto).toContain('ALARM');
+    expect(screen.getByText(/generado de nuevo/)).toBeTruthy();
+    expect(screen.getByLabelText('Fuente COBOL generado')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Pantalla (DDS)' }));
+    expect(await screen.findByLabelText('Fuente DDS (pantalla editada en el editor)')).toBeTruthy();
+  });
+
+  it('si el programa nuevo usa algo que la pantalla editada no tiene, lo avisa', async () => {
+    abrir();
+    fireEvent.click(screen.getByLabelText('USRCRE en el detalle'));
+    generar();
+    await dds();
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir pantalla en el editor' }));
+    act(() =>
+      useStore.setState((s) => ({
+        pantalla: { ...s.pantalla!, registros: s.pantalla!.registros.map((r, i) => (i === 0 ? { ...r, keywords: [...r.keywords, { nombre: 'ALARM', parametros: '', indicadores: [] }] } : r)) },
+      })),
+    );
+    act(() => guardarEdicionAhora());
+    // Ahora USRCRE vuelve al detalle: el programa lo usa, la pantalla editada no lo tiene.
+    fireEvent.click(screen.getByLabelText('USRCRE en el detalle'));
+    generar();
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: 'La pantalla se editó' })).getByRole('button', { name: 'Regenerar solo el programa' }));
+    expect(screen.getByText(/la pantalla editada se conservó, pero no cuadran/)).toBeTruthy();
+    expect(leerCrudGuardado('ASQRY03F')!.ddsEditada).toContain('ALARM');
+    expect(useConjuntoCrud.getState().conjunto!.cobol).toContain('USRCRE OF R01-II');
+  });
+
+  it('si el programa también se editó, regenerar solo el programa pide confirmar', async () => {
+    await conPantallaEditada();
+    act(() => useConjuntoCrud.getState().restaurar('ASQRY03F'));
+    act(() => useConjuntoCrud.getState().editarCobol('      * programa editado a mano'));
+    abrir();
+    generar();
+    const confirmar = vi.fn(() => false);
+    window.confirm = confirmar;
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: 'La pantalla se editó' })).getByRole('button', { name: 'Regenerar solo el programa' }));
+    expect(confirmar).toHaveBeenCalledWith(expect.stringMatching(/también se editó en Programas/));
+    expect(useConjuntoCrud.getState().conjunto!.cobolEditado).toContain('programa editado a mano');
   });
 });
 

@@ -471,6 +471,15 @@ function validarCampo(
     }
   }
 
+  // Un campo del sistema se escribe con su keyword (DATE, TIME, USER o SYSNAME); sin ella el DDS no compila.
+  if (c.sistema && !c.keywords.some((k) => ['DATE', 'TIME', 'USER', 'SYSNAME'].includes(k.nombre))) {
+    salida.push({
+      nivel: 'error',
+      mensaje: `${donde}, campo ${nombreMostrado}: un campo del sistema necesita la keyword DATE, TIME, USER o SYSNAME.`,
+      ...b,
+    });
+  }
+
   if (visible) {
     if (c.fila === null || c.columna === null) {
       salida.push({

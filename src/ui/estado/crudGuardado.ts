@@ -120,6 +120,11 @@ export function guardarConjunto(tabla: string, conjunto: ConjuntoGuardado): void
   escribir(tabla, { conjunto, ddsEditada: null, cobolEditado: null });
 }
 
+/** Un programa nuevo para el mismo CRUD: reemplaza al programa editado, pero conserva la pantalla editada. */
+export function guardarConjuntoConservandoPantalla(tabla: string, conjunto: ConjuntoGuardado): void {
+  escribir(tabla, { conjunto, cobolEditado: null });
+}
+
 export function guardarProgramaEditado(tabla: string, cobol: string | null): void {
   escribir(tabla, { cobolEditado: cobol });
 }

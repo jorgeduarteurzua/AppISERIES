@@ -269,7 +269,7 @@ export function SeccionPantallas() {
 
               {vista === 'pantalla' ? (
                 <>
-                  <BarraEdicion hayRegistro={registro !== null} />
+                  <BarraEdicion hayRegistro={registro !== null} alAbrirCamposArchivo={() => setCamposArchivoAbierto(true)} />
                   {modoEdicion ? (
                     registro ? (
                       <>

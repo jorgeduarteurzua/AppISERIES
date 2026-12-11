@@ -369,6 +369,44 @@ export function agregarCampo(
   return { pantalla: n, elementoId: campo.id };
 }
 
+/** Campos del sistema del DDS (la fecha, la hora, el usuario y el nombre del sistema) y el ancho con que se ven. */
+export const CAMPOS_SISTEMA = { DATE: 8, TIME: 8, USER: 10, SYSNAME: 8 } as const;
+export type TipoCampoSistema = keyof typeof CAMPOS_SISTEMA;
+export const TIPOS_CAMPO_SISTEMA = Object.keys(CAMPOS_SISTEMA) as TipoCampoSistema[];
+
+/**
+ * Agrega un campo del sistema (DATE, TIME, USER o SYSNAME). En el DDS es una línea con posición y la keyword, sin
+ * nombre, largo ni tipo: el sistema pone el valor al mostrar el formato. No tiene entrada ni se lee en el programa.
+ */
+export function agregarCampoSistema(
+  p: PantallaDSPF,
+  regId: string,
+  tipo: TipoCampoSistema,
+  fila: number,
+  columna: number,
+): { pantalla: PantallaDSPF; elementoId: string } {
+  if (!Object.hasOwn(CAMPOS_SISTEMA, tipo)) throw new Error(`${String(tipo)} no es un campo del sistema (DATE, TIME, USER o SYSNAME).`);
+  const n = clonar(p);
+  const reg = buscarRegistro(n, regId);
+  const campo: Campo = {
+    tipo: 'campo',
+    id: nuevoId('campo'),
+    nombre: tipo,
+    longitud: CAMPOS_SISTEMA[tipo],
+    decimales: 0,
+    tipoDato: 'A',
+    uso: 'salida',
+    fila,
+    columna,
+    keywords: [kw(tipo)],
+    indicadores: [],
+    referencia: false,
+    sistema: true,
+  };
+  reg.elementos.push(campo);
+  return { pantalla: n, elementoId: campo.id };
+}
+
 export function moverElemento(
   p: PantallaDSPF,
   regId: string,

@@ -27,6 +27,7 @@ import { pantallaDelConjunto, useConjuntoCrud } from '../estado/conjuntoCrud';
 import { guardarDialogo, leerCrudGuardado } from '../estado/crudGuardado';
 import type { CampoGuardado, DialogoGuardado, TipoReglaUi } from '../estado/crudGuardado';
 import { parsearDspf } from '@core/parser/parserDspf';
+import { revisarProgramaYPantalla } from '@core/as400/coherencia';
 import { guardarFuentesLocal } from '../estado/guardadoLocal';
 import { useNavegacion } from '../estado/navegacion';
 import { useStore } from '../estado/store';
@@ -406,10 +407,9 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
 
   // La pantalla de este CRUD editada en el editor (ahora o en otra sesión), si cambió respecto de la generada.
   const conjunto = useConjuntoCrud((s) => s.conjunto);
-  const conjuntoPropio =
-    conjunto && resultado && conjunto.tabla.toUpperCase() === nombre.toUpperCase() && conjunto.nombrePantalla === resultado.plan.opciones.nombrePantalla
-      ? conjunto
-      : null;
+  // Es el de esta tabla aunque se hayan cambiado las opciones del diálogo y todavía no se haya generado de nuevo:
+  // lo editado sigue existiendo y no debe perderse sin avisar.
+  const conjuntoPropio = conjunto && conjunto.tabla.toUpperCase() === nombre.toUpperCase() ? conjunto : null;
   let ddsEditada: string | null = null;
   if (conjuntoPropio) {
     try {
@@ -465,21 +465,8 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
 
   const opcionesFinales = (): OpcionesCrud => opcionesDe(base(), filas);
 
-  const generar = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    setAviso(null);
-    const editados = [
-      ...(ddsEditada !== null ? [`la pantalla ${conjuntoPropio?.nombrePantalla ?? ''} se editó en el editor`] : []),
-      ...(cobolEditado !== null ? [`el programa ${conjuntoPropio?.nombrePrograma ?? ''} se editó en Programas`] : []),
-    ];
-    if (
-      editados.length > 0 &&
-      !window.confirm(
-        `${editados.join(' y ').replace(/^./, (c) => c.toUpperCase())}. Si genera de nuevo, se reemplaza por lo generado y se pierden esos cambios. ¿Generar de todos modos?`,
-      )
-    ) {
-      return;
-    }
+  /** Genera el CRUD completo: pantalla, programa y ayudas, y reemplaza lo anterior (también lo editado). */
+  const generarTodo = () => {
     try {
       const r = generarCrud(tabla, opcionesFinales());
       const o = r.plan.opciones;
@@ -501,6 +488,83 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
       setError(null);
     } catch (err) {
       setResultado(null);
+      setError(mensajeDe(err));
+    }
+  };
+
+  /** La pantalla se editó en el editor: se pregunta si se regenera todo o solo el programa. */
+  const [consultaPantalla, setConsultaPantalla] = useState(false);
+
+  const generar = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setAviso(null);
+    if (ddsEditada !== null) {
+      setConsultaPantalla(true);
+      return;
+    }
+    if (
+      cobolEditado !== null &&
+      !window.confirm(
+        `El programa ${conjuntoPropio?.nombrePrograma ?? ''} se editó en Programas. Si genera de nuevo, se reemplaza por lo generado y se pierden esos cambios. ¿Generar de todos modos?`,
+      )
+    ) {
+      return;
+    }
+    generarTodo();
+  };
+
+  /** Regenera todo y se pierden los cambios de la pantalla (y los del programa, si los hay). */
+  const regenerarTodo = () => {
+    setConsultaPantalla(false);
+    if (
+      cobolEditado !== null &&
+      !window.confirm(`El programa ${conjuntoPropio?.nombrePrograma ?? ''} también se editó en Programas: se pierden esos cambios. ¿Continuar?`)
+    ) {
+      return;
+    }
+    generarTodo();
+  };
+
+  /**
+   * Vuelve a generar el programa y sus ayudas con lo marcado ahora y conserva la pantalla editada. El programa nuevo
+   * usa la pantalla con su nombre actual; si ya no coinciden (por ejemplo, se agregó un campo a la tabla), se avisa.
+   */
+  const regenerarSoloPrograma = () => {
+    setConsultaPantalla(false);
+    if (!conjuntoPropio || ddsEditada === null) return;
+    if (
+      cobolEditado !== null &&
+      !window.confirm(`El programa ${conjuntoPropio.nombrePrograma} también se editó en Programas: se pierden esos cambios. ¿Continuar?`)
+    ) {
+      return;
+    }
+    try {
+      const r = generarCrud(tabla, { ...opcionesFinales(), nombrePantalla: conjuntoPropio.nombrePantalla });
+      const o = r.plan.opciones;
+      useConjuntoCrud.getState().regenerarPrograma({
+        nombrePrograma: o.nombrePrograma,
+        tipoCobol: o.tipoCobol,
+        ddsPantalla: r.dds,
+        cobol: r.cobol,
+        ayudas: r.ayudas,
+      });
+      escribirGuardado(CLAVE_AUTOR, autor);
+      escribirGuardado(CLAVE_TECLAS, JSON.stringify(teclas));
+      setNombrePantalla(conjuntoPropio.nombrePantalla);
+      setResultado(r);
+      setPestana('resultado');
+      setVista('cobol');
+      setError(null);
+      const problemas = revisarProgramaYPantalla(r.cobol, conjuntoPropio.nombrePantalla, ddsEditada);
+      setAviso(
+        problemas.length === 0
+          ? `Programa ${o.nombrePrograma} generado de nuevo. La pantalla ${conjuntoPropio.nombrePantalla} editada se conservó y cuadra con el programa.`
+          : `Programa ${o.nombrePrograma} generado de nuevo y la pantalla editada se conservó, pero no cuadran (${problemas.length}): ${problemas
+              .slice(0, 4)
+              .map((p) => p.mensaje)
+              .join(' ')}${problemas.length > 4 ? ' …' : ''} Ajuste la pantalla en el editor o genere todo de nuevo.`,
+      );
+    } catch (err) {
       setError(mensajeDe(err));
     }
   };
@@ -1238,6 +1302,27 @@ export function DialogoCrud({ tabla, nombre, onCerrar }: { tabla: Tabla; nombre:
           )}
         </div>
       </div>
+
+      {consultaPantalla && ddsEditada !== null && (
+        <div className="crud-consulta" role="alertdialog" aria-label="La pantalla se editó" aria-describedby="crud-consulta-texto">
+          <p id="crud-consulta-texto">
+            <strong>La pantalla {conjuntoPropio?.nombrePantalla} se editó en el editor.</strong> Si genera todo de nuevo, esos cambios se pierden.
+            Puede generar solo el programa con lo marcado aquí y conservar la pantalla editada: si ya no coinciden (por ejemplo, agregó un campo a la
+            tabla), el aviso dirá qué falta en la pantalla.
+          </p>
+          <div className="form-acciones">
+            <button type="button" onClick={regenerarSoloPrograma}>
+              Regenerar solo el programa
+            </button>
+            <button type="button" className="boton-secundario" onClick={regenerarTodo}>
+              Regenerar todo (se pierden los cambios)
+            </button>
+            <button type="button" className="boton-secundario" onClick={() => setConsultaPantalla(false)}>
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <p className="form-error as400-error" role="alert">

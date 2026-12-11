@@ -432,7 +432,11 @@ Después de cerrar el diálogo, el CRUD sigue disponible en la barra de Tablas (
 
 - **Pantalla**: pulse **Abrir pantalla en el editor** (cambia a **Pantallas**). Mientras siga abierta con el mismo nombre, **Enviar** y **Guardar el CRUD** usan **la pantalla editada**, no la generada.
 - **Programa**: en **Programas**, pulse **Programa del CRUD**. Lo que edite se envía y se guarda con el CRUD.
-- Si genera el CRUD de nuevo, la aplicación pide confirmar antes de reemplazar lo editado.
+- **Si la pantalla se editó y pulsa «Generar de nuevo»**, la aplicación lo detecta (aunque haya cambiado antes opciones del diálogo) y ofrece:
+  - **Regenerar solo el programa**: genera el programa y las ayudas con lo marcado ahora y **conserva la pantalla editada**. Si el programa nuevo usa algo que la pantalla ya no tiene (por ejemplo, un campo que agregó a la tabla), el aviso dice qué falta; agréguelo en el editor de pantallas. El programa usa el nombre de la pantalla que se conserva.
+  - **Regenerar todo (se pierden los cambios)**: reemplaza también la pantalla.
+  - **Cancelar**.
+- Si el programa también se editó en Programas, regenerarlo pide confirmar, porque se pierden esos cambios.
 - Si el programa ya no coincide con la pantalla (por ejemplo, se cambiaron campos), hay que ajustarlo a mano. Al enviar, la aplicación avisa de las diferencias que provocarían el error LBL1326.
 
 ### 5.8 Reglas y límites
@@ -493,6 +497,8 @@ Después de cerrar el diálogo, el CRUD sigue disponible en la barra de Tablas (
 | **+ Texto** | coloca una constante: haga clic en la pantalla donde va |
 | **+ Campo** | coloca un campo |
 | **+ Campo oculto** | campo sin posición (queda en «Campos sin posición») |
+| **+ Campo del sistema…** | lista con **DATE** (fecha), **TIME** (hora), **USER** (usuario) y **SYSNAME** (nombre del sistema): elija uno y haga clic en la pantalla donde va. El sistema pone el valor al mostrar el formato |
+| **+ Campos de un archivo…** | abre el diálogo de la sección 6.5 con este formato elegido |
 | **Deshacer** / **Rehacer** | `Ctrl+Z` / `Ctrl+Y` |
 | **Completar subfile** | solo en un subfile; ver 6.6 |
 
@@ -525,7 +531,7 @@ Escriba el **Nombre** (se sugiere `REGnn`, `Wnn` o el par `WSnn`/`WCnn`). En un 
 
 **Paso 1.** En **Tablas**, abra la carpeta con los PF y LF.
 
-**Paso 2.** En **Pantallas**, pulse **Campos de un archivo…**.
+**Paso 2.** En **Pantallas**, pulse **Campos de un archivo…** (en la barra de arriba) o, en modo edición, **+ Campos de un archivo…** (en la barra de herramientas de edición).
 
 ![Diálogo Campos de un archivo](img/27-pantalla-campos-archivo.png)
 
@@ -665,7 +671,7 @@ Sirve para crear un programa COBOL que ya trae la lectura y escritura de varios 
 
 **Paso 6.** Con SQL, escriba la **Biblioteca de datos** (opcional) y el **Autor**.
 
-**Paso 7.** Revise los avisos en **Avisos del programa**. En la Figura 32 avisan que un archivo no es `UNIQUE` y que, si la llave se repite, `LEER-` con SQL fallaría con varias filas.
+**Paso 7.** Revise los avisos en **Avisos del programa** (aparecen bajo «Autor» cuando hay alguno; por ejemplo, si un archivo no es `UNIQUE`, avisa que `LEER-` con SQL fallaría si la llave se repite). En la Figura 32 no hay avisos, y **Lectura relacionada** propone una relación entre `PEDIDOS` y `CLIENTES` que todavía no está guardada.
 
 **Paso 8.** Pulse **Crear**.
 

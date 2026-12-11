@@ -19,8 +19,12 @@ export function DialogoCamposArchivo({ onCerrar }: { onCerrar: () => void }) {
   const archivos = useMemo(() => Object.keys(catalogo).sort(), [catalogo]);
 
   const registros = pantalla?.registros ?? [];
-  const [regId, setRegId] = useState(() => registros.find((r) => r.id === registroSeleccionado)?.id ?? registros[0]?.id ?? '');
-  const [archivo, setArchivo] = useState(archivos[0] ?? '');
+  const [regElegido, setRegId] = useState(() => registros.find((r) => r.id === registroSeleccionado)?.id ?? registros[0]?.id ?? '');
+  const [archivoElegido, setArchivo] = useState('');
+  // Lo elegido solo vale si sigue existiendo: con las Tablas recién abiertas (o cambiadas) el primero de la lista.
+  // Así el selector y lo que se agrega siempre coinciden.
+  const archivo = archivos.includes(archivoElegido) ? archivoElegido : (archivos[0] ?? '');
+  const regId = registros.some((r) => r.id === regElegido) ? regElegido : (registros[0]?.id ?? '');
   const [marcados, setMarcados] = useState<string[]>([]);
   const [uso, setUso] = useState<'entrada' | 'salida' | 'ambos'>('ambos');
   const [etiqueta, setEtiqueta] = useState<EtiquetaCampo>('texto');

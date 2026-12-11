@@ -18,7 +18,7 @@ export interface ArchivoFuente {
   ruta: string;
 }
 
-export type Herramienta = 'texto' | 'campo' | null;
+export type Herramienta = 'texto' | 'campo' | 'DATE' | 'TIME' | 'USER' | 'SYSNAME' | null;
 
 /** Opciones al aplicar un cambio al modelo. */
 export interface OpcionesCambio {

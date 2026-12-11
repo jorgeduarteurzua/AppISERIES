@@ -1918,3 +1918,15 @@ span.problema-aviso {
   background: #b3261e;
   color: #fff;
 }
+
+/* Generar el CRUD de nuevo con la pantalla editada: elegir qué se regenera. */
+.crud-consulta {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid #f0b429;
+  border-radius: 6px;
+  background: rgba(240, 180, 41, 0.08);
+}
+.crud-consulta p {
+  margin: 0 0 8px;
+}
